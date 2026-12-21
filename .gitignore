@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build & coverage artifacts
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Logs & temporary files
+logs/
+*.log
+tmp/
+temp/
+*.tmp
+
+# Private keys & certificates
+*.pem
+*.key
+*.crt
+*.p12
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

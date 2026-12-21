@@ -1,0 +1,47 @@
+import express, { type Express } from 'express';
+import helmet from 'helmet';
+import type { Logger } from 'pino';
+import { env } from './config/env.js';
+import { logger as defaultLogger } from './config/logger.js';
+import { createErrorHandler } from './middleware/error-handler.js';
+import { notFoundMiddleware } from './middleware/not-found.js';
+import { requestIdMiddleware } from './middleware/request-id.js';
+import { createRequestLogger } from './middleware/request-logger.js';
+import { healthRouter } from './modules/health/health.routes.js';
+
+export interface CreateAppOptions {
+  logger?: Logger;
+  isProduction?: boolean;
+  jsonLimit?: string;
+  registerTestRoutes?: (app: Express) => void;
+}
+
+export function createApp(options: CreateAppOptions = {}): Express {
+  const app = express();
+  const appLogger = options.logger ?? defaultLogger;
+  const isProduction = options.isProduction ?? env.NODE_ENV === 'production';
+  const jsonLimit = options.jsonLimit ?? '100kb';
+
+  app.disable('x-powered-by');
+
+  app.use(requestIdMiddleware);
+  app.use(createRequestLogger(appLogger));
+  app.use(helmet());
+
+  // Route-specific raw body parser for future signed payment webhooks,
+  // mounted before the global JSON parser so unrelated routes do not retain raw bodies.
+  app.post('/api/payments/webhook', express.raw({ type: 'application/json', limit: '64kb' }));
+
+  app.use(express.json({ limit: jsonLimit }));
+
+  app.use('/', healthRouter);
+
+  if (options.registerTestRoutes) {
+    options.registerTestRoutes(app);
+  }
+
+  app.use(notFoundMiddleware);
+  app.use(createErrorHandler({ isProduction, logger: appLogger }));
+
+  return app;
+}
