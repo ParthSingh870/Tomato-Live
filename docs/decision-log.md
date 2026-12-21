@@ -117,3 +117,17 @@
 
 - **Decision**: `riders.reserved` and `riders.active_load` are maintained exclusively by `tl_apply_offer_capacity` (`ROW_COUNT = 1` check, `TL900` on missing row).
 - **Reason**: Manual counter updates in application SQL would cause counter drift; application services must never write `reserved` or `active_load` directly.
+
+---
+
+## Phase 2B.3: Database Concurrency & Invariant Verification
+
+### 21. Isolated `tomato_live_test` Database with Fail-Closed Target Guard
+
+- **Decision**: Require `TEST_DATABASE_URL` pointing explicitly to `tomato_live_test` and verify `current_database() === 'tomato_live_test'` before any `TRUNCATE` or test execution.
+- **Reason**: Prevents accidental truncation of `tomato_live` and ensures migrations are replayed via `prisma migrate deploy` onto a clean database.
+
+### 22. Dedicated `test:db` and `test:race` Scripts
+
+- **Decision**: Keep `npm test` for fast unit/integration tests, `npm run test:db` for constraints and S6 stale-worker recovery, and `npm run test:race` for the S1–S11 multi-connection race suite (`fileParallelism: false`).
+- **Reason**: Avoids redundant execution of expensive multi-iteration race tests during routine test runs and prevents cross-file `TRUNCATE` interference.

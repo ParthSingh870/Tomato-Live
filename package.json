@@ -20,9 +20,11 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "vitest run",
+    "test": "vitest run tests/unit tests/integration",
     "test:infra": "vitest run tests/integration/database.test.ts tests/integration/redis.test.ts tests/integration/readiness.test.ts",
-    "test:coverage": "vitest run --coverage"
+    "test:db": "vitest run tests/database/constraints.test.ts tests/database/recovery.test.ts",
+    "test:race": "vitest run tests/database/concurrency.test.ts",
+    "test:coverage": "vitest run tests/unit tests/integration --coverage"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",

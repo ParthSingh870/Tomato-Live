@@ -66,21 +66,23 @@ npx prisma generate
 
 ## Available Commands (Windows CMD)
 
-| Command                   | Description                                            |
-| ------------------------- | ------------------------------------------------------ |
-| `npm run dev`             | Start API server in watch mode using `tsx`             |
-| `npm run build`           | Generate Prisma Client and compile `src/` to `dist/`   |
-| `npm start`               | Run compiled API server (`node dist/server.js`)        |
-| `npm run worker`          | Run background worker entry point via `tsx`            |
-| `npm run prisma:validate` | Validate `prisma/schema.prisma`                        |
-| `npm run prisma:generate` | Generate Prisma Client into `src/generated/prisma`     |
-| `npm run typecheck`       | Type-check `src/`, `tests/`, and `prisma.config.ts`    |
-| `npm run lint`            | Run ESLint across the repository                       |
-| `npm run format`          | Format files with Prettier                             |
-| `npm run format:check`    | Check formatting without modifying files               |
-| `npm test`                | Run all Vitest unit and integration tests              |
-| `npm run test:infra`      | Run PostgreSQL, Redis, and readiness integration tests |
-| `npm run test:coverage`   | Run tests with V8 coverage report                      |
+| Command                   | Description                                                        |
+| ------------------------- | ------------------------------------------------------------------ |
+| `npm run dev`             | Start API server in watch mode using `tsx`                         |
+| `npm run build`           | Generate Prisma Client and compile `src/` to `dist/`               |
+| `npm start`               | Run compiled API server (`node dist/server.js`)                    |
+| `npm run worker`          | Run background worker entry point via `tsx`                        |
+| `npm run prisma:validate` | Validate `prisma/schema.prisma`                                    |
+| `npm run prisma:generate` | Generate Prisma Client into `src/generated/prisma`                 |
+| `npm run typecheck`       | Type-check `src/`, `tests/`, and `prisma.config.ts`                |
+| `npm run lint`            | Run ESLint across the repository                                   |
+| `npm run format`          | Format files with Prettier                                         |
+| `npm run format:check`    | Check formatting without modifying files                           |
+| `npm test`                | Run unit and integration tests                                     |
+| `npm run test:infra`      | Run PostgreSQL, Redis, and readiness integration tests             |
+| `npm run test:db`         | Run database constraint and S6 recovery tests (`tomato_live_test`) |
+| `npm run test:race`       | Run S1–S11 PostgreSQL concurrency race suite (`tomato_live_test`)  |
+| `npm run test:coverage`   | Run unit and integration tests with V8 coverage report             |
 
 ## Current Endpoints
 
@@ -112,5 +114,6 @@ Stop only the conflicting process you own or update `POSTGRES_PORT` / `REDIS_POR
 - **Phase 2A — Local Infrastructure Foundation**: **Implemented** (Docker Compose `postgres:16-alpine` & `redis:7.4-alpine`, Prisma 7 + `@prisma/adapter-pg`, `ioredis` singleton with bounded timeouts, `/ready` endpoint, graceful shutdown, unit/integration tests, and live outage/recovery verification).
 - **Phase 2B.1 — Prisma Business Schema**: **Implemented** (11 models, 9 enums)
 - **Phase 2B.2 — PostgreSQL Migrations, Constraints & Triggers**: **Implemented** (`20261221165639_init_business_schema`, `20261221165700_db_invariants`, 60 `CHECK` constraints, 4 triggers, 20 rollback-safe smoke tests; see [docs/database.md](docs/database.md))
-- **Phase 2B.3 — Concurrency & Database Transaction Helpers**: Planned
+- **Phase 2B.3 — Concurrency & Database Invariant Verification**: **Implemented** (isolated `tomato_live_test`, catalog & constraint suite, S1–S11 concurrency race suite, 15 invariant checks; see [docs/concurrency-testing.md](docs/concurrency-testing.md))
+- **Phase 3 / M1+ — Auth, Business APIs, Dispatch, SSE, AI Support**: Planned
 - **M1–M7 — Auth, Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned
