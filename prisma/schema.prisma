@@ -6,3 +6,327 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
+// ---------- Enums (PostgreSQL native enums) ----------
+
+enum Role {
+  CUSTOMER
+  RESTAURANT
+  RIDER
+  ADMIN
+
+  @@map("user_role")
+}
+
+enum OrderStatus {
+  PLACED
+  ACCEPTED
+  READY
+  PICKED_UP
+  DELIVERED
+  CANCELLED
+
+  @@map("order_status")
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+
+  @@map("payment_status")
+}
+
+enum RefundStatus {
+  NONE
+  REQUIRED
+
+  @@map("refund_status")
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  COMPLETED
+  EXPIRED
+  REJECTED
+  CANCELLED
+
+  @@map("offer_status")
+}
+
+enum OfferEndReason {
+  ORDER_CANCELLED
+  RIDER_OFFLINE
+  ADMIN_UNASSIGN
+
+  @@map("offer_end_reason")
+}
+
+enum PaymentEventOutcome {
+  PROCESSED
+  ALREADY_PAID
+  AMOUNT_MISMATCH
+  UNKNOWN_ORDER
+  ORDER_CANCELLED
+  UNSUPPORTED_TYPE
+
+  @@map("payment_event_outcome")
+}
+
+enum DelayReason {
+  NONE
+  PAYMENT_PENDING
+  RESTAURANT_ACCEPTANCE_DELAY
+  PREPARATION_DELAY
+  NO_RIDER_AVAILABLE
+  OFFERS_TIMED_OUT
+  RIDER_TO_RESTAURANT_DELAY
+  RIDER_GPS_STALE
+  IN_TRANSIT_DELAY
+  UNKNOWN
+
+  @@map("delay_reason")
+}
+
+enum SupportSource {
+  LLM
+  FALLBACK
+
+  @@map("support_source")
+}
+
+// ---------- Identity ----------
+
+model User {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  role         Role
+  email        String?  @unique(map: "users_email_key") @db.VarChar(254)
+  passwordHash String?  @map("password_hash") @db.Text
+  displayName  String   @map("display_name") @db.VarChar(120)
+  isEval       Boolean  @default(false) @map("is_eval")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  // 1:n on the Prisma side only; the profile PK guarantees at most one row.
+  customerProfiles   Customer[]
+  restaurantProfiles Restaurant[]
+  riderProfiles      Rider[]
+  supportLogs        SupportLog[]
+
+  @@unique([id, role], map: "users_id_role_key")
+  @@map("users")
+}
+
+model Customer {
+  id        String   @id @db.Uuid
+  role      Role     @default(CUSTOMER)
+  homeLat   Float    @map("home_lat") @db.DoublePrecision
+  homeLng   Float    @map("home_lng") @db.DoublePrecision
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user   User    @relation(fields: [id, role], references: [id, role], onDelete: Restrict, onUpdate: Restrict, map: "customers_user_fkey")
+  orders Order[]
+
+  @@map("customers")
+}
+
+model Restaurant {
+  id             String   @id @db.Uuid
+  role           Role     @default(RESTAURANT)
+  name           String   @db.VarChar(120)
+  lat            Float    @db.DoublePrecision
+  lng            Float    @db.DoublePrecision
+  avgPrepMinutes Int      @default(15) @map("avg_prep_minutes")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user      User       @relation(fields: [id, role], references: [id, role], onDelete: Restrict, onUpdate: Restrict, map: "restaurants_user_fkey")
+  menuItems MenuItem[]
+  orders    Order[]
+
+  @@map("restaurants")
+}
+
+model Rider {
+  id         String   @id @db.Uuid
+  role       Role     @default(RIDER)
+  capacity   Int
+  reserved   Int      @default(0) // maintained ONLY by trigger tl_apply_offer_capacity
+  activeLoad Int      @default(0) @map("active_load") // maintained ONLY by trigger
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @default(now()) @map("updated_at") @db.Timestamptz(3) // trigger-maintained
+
+  user   User            @relation(fields: [id, role], references: [id, role], onDelete: Restrict, onUpdate: Restrict, map: "riders_user_fkey")
+  offers DispatchOffer[]
+
+  @@map("riders")
+}
+
+// ---------- Catalogue ----------
+
+model MenuItem {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  restaurantId String   @map("restaurant_id") @db.Uuid
+  name         String   @db.VarChar(120)
+  pricePaise   Int      @map("price_paise")
+  isAvailable  Boolean  @default(true) @map("is_available")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  restaurant Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "menu_items_restaurant_fkey")
+  orderItems OrderItem[]
+
+  @@unique([restaurantId, name], map: "menu_items_restaurant_name_key")
+  @@map("menu_items")
+}
+
+// ---------- Orders ----------
+
+model Order {
+  id             String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId     String @map("customer_id") @db.Uuid
+  restaurantId   String @map("restaurant_id") @db.Uuid
+  idempotencyKey String @map("idempotency_key") @db.VarChar(255)
+  requestHash    String @map("request_hash") @db.Char(64)
+
+  status          OrderStatus   @default(PLACED)
+  paymentStatus   PaymentStatus @default(PENDING) @map("payment_status")
+  paidAt          DateTime?     @map("paid_at") @db.Timestamptz(3)
+  paidAmountPaise Int?          @map("paid_amount_paise")
+  refundStatus    RefundStatus  @default(NONE) @map("refund_status")
+
+  totalPaise Int   @map("total_paise")
+  pickupLat  Float @map("pickup_lat") @db.DoublePrecision
+  pickupLng  Float @map("pickup_lng") @db.DoublePrecision
+  dropLat    Float @map("drop_lat") @db.DoublePrecision
+  dropLng    Float @map("drop_lng") @db.DoublePrecision
+
+  // dispatch queue (meaningful only while READY; trigger keeps it NULL otherwise)
+  dispatchRound  Int       @default(0) @map("dispatch_round")
+  nextDispatchAt DateTime? @map("next_dispatch_at") @db.Timestamptz(3)
+
+  delayReason       DelayReason? @map("delay_reason")
+  delayClassifiedAt DateTime?    @map("delay_classified_at") @db.Timestamptz(3)
+
+  cancelReason    String? @map("cancel_reason") @db.VarChar(200)
+  cancelledByRole Role?   @map("cancelled_by_role")
+
+  version     Int       @default(0) // bumped by trigger on every UPDATE
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3) // trigger-maintained
+  acceptedAt  DateTime? @map("accepted_at") @db.Timestamptz(3) // trigger-stamped
+  readyAt     DateTime? @map("ready_at") @db.Timestamptz(3) // trigger-stamped
+  pickedUpAt  DateTime? @map("picked_up_at") @db.Timestamptz(3) // trigger-stamped
+  deliveredAt DateTime? @map("delivered_at") @db.Timestamptz(3) // trigger-stamped
+  cancelledAt DateTime? @map("cancelled_at") @db.Timestamptz(3) // trigger-stamped
+
+  customer      Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "orders_customer_fkey")
+  restaurant    Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "orders_restaurant_fkey")
+  items         OrderItem[]
+  offers        DispatchOffer[]
+  paymentEvents PaymentEvent[]
+  events        OrderEvent[]
+  supportLogs   SupportLog[]
+
+  @@unique([customerId, idempotencyKey], map: "orders_customer_idempotency_key")
+  @@index([restaurantId, status], map: "orders_restaurant_status_idx")
+  @@index([status, readyAt], map: "orders_status_ready_at_idx")
+  @@map("orders")
+}
+
+model OrderItem {
+  orderId        String  @map("order_id") @db.Uuid
+  lineNo         Int     @map("line_no")
+  menuItemId     String? @map("menu_item_id") @db.Uuid
+  name           String  @db.VarChar(120)
+  unitPricePaise Int     @map("unit_price_paise")
+  quantity       Int
+
+  order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "order_items_order_fkey")
+  menuItem MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "order_items_menu_item_fkey")
+
+  @@id([orderId, lineNo], map: "order_items_pkey")
+  @@map("order_items")
+}
+
+// ---------- Dispatch: one row = offer, and (once ACCEPTED) the assignment ----------
+
+model DispatchOffer {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId       String          @map("order_id") @db.Uuid
+  riderId       String          @map("rider_id") @db.Uuid
+  status        OfferStatus     @default(PENDING)
+  holdsSlot     Boolean?        @map("holds_slot") // TRUE while PENDING/ACCEPTED, else NULL (trigger)
+  endReason     OfferEndReason? @map("end_reason")
+  dispatchRound Int             @map("dispatch_round")
+  candidateRank Int             @map("candidate_rank")
+  distanceM     Int             @map("distance_m")
+  score         Json?           @db.JsonB
+  ttlMs         Int             @default(30000) @map("ttl_ms")
+  offeredAt     DateTime        @default(dbgenerated("clock_timestamp()")) @map("offered_at") @db.Timestamptz(3) // trigger overwrites
+  expiresAt     DateTime        @default(dbgenerated("clock_timestamp()")) @map("expires_at") @db.Timestamptz(3) // trigger overwrites
+  acceptedAt    DateTime?       @map("accepted_at") @db.Timestamptz(3)
+  endedAt       DateTime?       @map("ended_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "dispatch_offers_order_fkey")
+  rider Rider @relation(fields: [riderId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "dispatch_offers_rider_fkey")
+
+  @@unique([orderId, holdsSlot], map: "dispatch_offers_one_active_claim_per_order")
+  @@index([riderId, holdsSlot], map: "dispatch_offers_rider_active_idx")
+  @@index([status, expiresAt], map: "dispatch_offers_status_expiry_idx")
+  @@map("dispatch_offers")
+}
+
+// ---------- Payments ----------
+
+model PaymentEvent {
+  id          String              @id @db.VarChar(255) // provider event id
+  orderRef    String              @map("order_ref") @db.VarChar(100) // raw data.order_id as received
+  orderId     String?             @map("order_id") @db.Uuid // set only if it matched an order
+  type        String              @db.VarChar(64)
+  amountPaise Int?                @map("amount_paise")
+  signedAt    DateTime            @map("signed_at") @db.Timestamptz(3)
+  outcome     PaymentEventOutcome
+  receivedAt  DateTime            @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  order Order? @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "payment_events_order_fkey")
+
+  @@index([orderId], map: "payment_events_order_idx")
+  @@map("payment_events")
+}
+
+// ---------- Audit / timeline ----------
+
+model OrderEvent {
+  id         Int          @id @default(autoincrement())
+  orderId    String       @map("order_id") @db.Uuid
+  type       String       @db.VarChar(48)
+  actorRole  Role?        @map("actor_role")
+  actorId    String?      @map("actor_id") @db.Uuid // no FK: may be system/worker
+  fromStatus OrderStatus? @map("from_status")
+  toStatus   OrderStatus? @map("to_status")
+  data       Json?        @db.JsonB
+  createdAt  DateTime     @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "order_events_order_fkey")
+
+  @@index([orderId, id], map: "order_events_order_timeline_idx")
+  @@map("order_events")
+}
+
+model SupportLog {
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId     String        @map("order_id") @db.Uuid
+  userId      String        @map("user_id") @db.Uuid
+  intent      String        @db.VarChar(32)
+  question    String        @db.VarChar(1000)
+  answer      String        @db.Text
+  source      SupportSource
+  model       String?       @db.VarChar(100)
+  toolsCalled Json          @map("tools_called") @db.JsonB
+  latencyMs   Int           @map("latency_ms")
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "support_logs_order_fkey")
+  user  User  @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "support_logs_user_fkey")
+
+  @@index([orderId, createdAt], map: "support_logs_order_idx")
+  @@map("support_logs")
+}

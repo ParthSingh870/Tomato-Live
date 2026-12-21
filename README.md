@@ -110,5 +110,7 @@ Stop only the conflicting process you own or update `POSTGRES_PORT` / `REDIS_POR
 
 - **Phase 1 — Project Foundation**: **Implemented**
 - **Phase 2A — Local Infrastructure Foundation**: **Implemented** (Docker Compose `postgres:16-alpine` & `redis:7.4-alpine`, Prisma 7 + `@prisma/adapter-pg`, `ioredis` singleton with bounded timeouts, `/ready` endpoint, graceful shutdown, unit/integration tests, and live outage/recovery verification).
-- **Phase 2B — Business Database Schema & Migrations**: Planned
+- **Phase 2B.1 — Prisma Business Schema**: **Implemented** (11 models, 9 enums)
+- **Phase 2B.2 — PostgreSQL Migrations, Constraints & Triggers**: **Implemented** (`20261221165639_init_business_schema`, `20261221165700_db_invariants`, 60 `CHECK` constraints, 4 triggers, 20 rollback-safe smoke tests; see [docs/database.md](docs/database.md))
+- **Phase 2B.3 — Concurrency & Database Transaction Helpers**: Planned
 - **M1–M7 — Auth, Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned

@@ -64,3 +64,56 @@
   - `npm audit` (full) flagged `effect <=3.22.0` (GHSA-7589-6fvf-x4pw) inside `@prisma/config@7.10.1` (dev-only CLI), while production dependencies (`npm audit --omit=dev`) had 0 vulnerabilities.
   - **Resolution**: Added a narrowly scoped `overrides` entry in `package.json` (`"@prisma/config": { "effect": "3.22.1" }`) because `7.10.1` is the latest stable Prisma 7 release and no official Prisma 7 patch updates `effect` yet.
   - **Removal Condition**: Remove this override once an official stable `prisma` / `@prisma/config` release ships with `effect >= 3.22.1`.
+
+---
+
+## Phase 2B.1: Prisma Business Schema
+
+### 12. Combined Dispatch Offers and Assignments (`dispatch_offers`)
+
+- **Decision**: Model both dispatch offers and active rider assignments in a single `dispatch_offers` table (`OfferStatus`: `PENDING`, `ACCEPTED`, `COMPLETED`, `EXPIRED`, `REJECTED`, `CANCELLED`), with no duplicate `rider_id` column on `orders`.
+- **Reason**: Eliminates split-brain state between an offer table, an assignment table, and `orders.rider_id`.
+
+### 13. Nullable Active Claim Marker (`holds_slot`)
+
+- **Decision**: Use `holdsSlot Boolean?` (`TRUE` when `PENDING`/`ACCEPTED`, `NULL` for terminal offers) with `@@unique([orderId, holdsSlot])`.
+- **Reason**: PostgreSQL treats `NULL` values as distinct in unique indexes, enforcing at most one active offer or assignment per order without requiring Prisma's `partialIndexes` preview feature.
+
+### 14. Customer-Scoped Idempotency on `Order`
+
+- **Decision**: Store `idempotencyKey` and `requestHash` directly on `orders` with `@@unique([customerId, idempotencyKey])`.
+- **Reason**: Only `POST /api/orders` requires idempotent creation; placing the constraint on `orders` avoids an extra table and makes duplicate-key detection atomic with order insertion.
+
+### 15. Database-Generated UUIDs & Integer Paise Money
+
+- **Decision**: Generate UUID primary keys in PostgreSQL (`gen_random_uuid()`) and store all monetary amounts as `Int` paise (`totalPaise`, `pricePaise`, `unitPricePaise`, `paidAmountPaise`, `amountPaise`).
+- **Reason**: `gen_random_uuid()` works identically for both Prisma and raw SQL inserts; integer paise avoids floating-point rounding and `Decimal` string serialization overhead.
+
+### 16. PostgreSQL as Authoritative Business Database & Future Trigger Responsibilities
+
+- **Decision**: Keep PostgreSQL (`TIMESTAMPTZ(3)`, native enums, composite role FKs `(id, role) -> users(id, role)`) as the source of truth for all business state.
+- **Reason**: In Phase 2B.2 (custom SQL migration), PostgreSQL `CHECK` constraints and triggers enforce legal state transitions, `clock_timestamp()`-based offer expiry, immutable columns, and automatic maintenance of `riders.reserved` and `riders.active_load` counters.
+
+---
+
+## Phase 2B.2: PostgreSQL Migrations, Constraints & Triggers
+
+### 17. Applied Ordered Migrations (`init_business_schema` -> `db_invariants`)
+
+- **Decision**: Split database setup into Prisma-generated `20261221165639_init_business_schema` followed by custom `20261221165700_db_invariants`.
+- **Reason**: Keeps Prisma-managed schema objects separate from PostgreSQL `CHECK` constraints and PL/pgSQL triggers so `prisma migrate status` and `migrate dev` remain clean without drift.
+
+### 18. Strengthened Payment Consistency & Initial Order INSERT Guard
+
+- **Decision**: Replaced `orders_payment_fields` + `orders_paid_amount_range` with `orders_payment_consistency` requiring `paid_amount_paise = total_paise` when `SUCCEEDED` and `NULL`s when `PENDING`, plus `tl_guard_order` `BEFORE INSERT` validation and immutable historical lifecycle timestamps.
+- **Reason**: Prevents partial/mismatched payment records, blocks direct insertion of `READY` or pre-progressed orders, and prevents rewriting historical timestamps outside valid state transitions.
+
+### 19. Database Wall-Clock Time (`clock_timestamp()`) & Explicit App Locking
+
+- **Decision**: Use `clock_timestamp()` in `tl_guard_dispatch_offer` and `tl_guard_order`, while requiring future application transactions to lock `Order -> PaymentEvent -> DispatchOffer -> Rider` before evaluating expiry.
+- **Reason**: `now()` is frozen at transaction start and can allow an accept that waited on a lock past 30s; `clock_timestamp()` reflects real wall-clock time when the update executes.
+
+### 20. Trigger-Maintained Capacity Counters Risk Note
+
+- **Decision**: `riders.reserved` and `riders.active_load` are maintained exclusively by `tl_apply_offer_capacity` (`ROW_COUNT = 1` check, `TL900` on missing row).
+- **Reason**: Manual counter updates in application SQL would cause counter drift; application services must never write `reserved` or `active_load` directly.
