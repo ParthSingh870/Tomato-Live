@@ -8,79 +8,107 @@ Build a reliable, concurrency-safe food delivery backend capable of handling hig
 
 ## Technology Stack
 
-### Implemented in Phase 1 (Foundation)
+### Implemented (Phase 1 + Phase 2A)
 
-- **Runtime**: Node.js `22.14.0` (NodeNext ESM)
-- **Language**: TypeScript (strict mode)
-- **HTTP Framework**: Express.js v5
-- **Security**: Helmet, JSON body limits, Pino log redaction
-- **Validation**: Zod v4
-- **Logging**: Pino structured JSON logging
-- **Testing**: Vitest + Supertest
+- **Runtime**: Node.js `22.14.0` (NodeNext ESM, native `process.loadEnvFile()`)
+- **Language**: TypeScript `5.9.3` (strict mode)
+- **HTTP Framework**: Express.js `5.3.0`
+- **Security**: Helmet, JSON body limits, route-scoped raw webhook parser (`POST /api/payments/webhook`), Pino log redaction
+- **Validation**: Zod `4.6.7`
+- **Database**: PostgreSQL 16 (`postgres:16-alpine`) via Prisma `7.10.1` + `@prisma/adapter-pg` + `pg`
+- **Cache / GEO**: Redis 7.4 (`redis:7.4-alpine`, AOF + `noeviction`) via `ioredis` `6.2.0`
+- **Logging**: Pino `10.4.0` structured JSON logging
+- **Testing**: Vitest `5.1.2` + Supertest `7.3.2`
 - **Code Quality**: ESLint 10 (`typescript-eslint`), Prettier
 
 ### Planned for Subsequent Phases
 
-- **Database**: PostgreSQL (port `5433`) via Prisma + targeted raw SQL
-- **Cache / GEO / PubSub**: Redis (port `6380`) + Redis GEO
+- **Business Schema & Migrations**: Phase 2B (Users, Orders, Riders, Payments, Dispatch)
 - **Queue / Worker**: BullMQ
 - **Real-time**: Server-Sent Events (SSE)
 - **API Docs**: OpenAPI at `/docs`
-- **Containerization & CI**: Docker Compose, GitHub Actions
+- **CI**: GitHub Actions
 
-## Planned Architecture
+## Local Infrastructure Setup (Windows CMD)
 
-Modular monolith with two separate entry points:
-
-1. **API Process** (`src/server.ts`) — handles HTTP requests, validation, auth, SSE streams, and webhook verification.
-2. **Background Worker Process** (`src/worker.ts`) — handles asynchronous queue-driven dispatch, rider offer timeouts, and offline detection.
-
-PostgreSQL will own business correctness and transactional invariants; Redis will handle fast geospatial lookups, queue infrastructure, and real-time event distribution.
-
-## Local Installation (Windows CMD)
+1. Install dependencies (automatically runs `prisma generate` via `postinstall`):
 
 ```cmd
 npm install
+```
+
+2. Create `.env` from `.env.example` and configure local credentials:
+
+```cmd
 copy .env.example .env
 ```
 
-Default environment configuration in `.env`:
+Default local host ports (chosen to avoid conflicts with `5432` and `6379`):
 
-```env
-NODE_ENV=development
-PORT=3001
-LOG_LEVEL=info
+- **API**: `3001`
+- **PostgreSQL**: `127.0.0.1:5433` (container `5432`)
+- **Redis**: `127.0.0.1:6380` (container `6379`)
+
+3. Start PostgreSQL and Redis via Docker Compose:
+
+```cmd
+docker compose config --quiet
+docker compose up -d
+docker compose ps
+```
+
+4. Validate and generate Prisma Client:
+
+```cmd
+npx prisma validate
+npx prisma generate
 ```
 
 ## Available Commands (Windows CMD)
 
-| Command                 | Description                                     |
-| ----------------------- | ----------------------------------------------- |
-| `npm run dev`           | Start API server in watch mode using `tsx`      |
-| `npm run build`         | Compile TypeScript (`src/`) to `dist/`          |
-| `npm start`             | Run compiled API server (`node dist/server.js`) |
-| `npm run worker`        | Run background worker entry point via `tsx`     |
-| `npm run typecheck`     | Type-check `src/` and `tests/` without emitting |
-| `npm run lint`          | Run ESLint across the repository                |
-| `npm run format`        | Format files with Prettier                      |
-| `npm run format:check`  | Check formatting without modifying files        |
-| `npm test`              | Run Vitest unit and integration tests           |
-| `npm run test:coverage` | Run tests with V8 coverage report               |
+| Command                   | Description                                            |
+| ------------------------- | ------------------------------------------------------ |
+| `npm run dev`             | Start API server in watch mode using `tsx`             |
+| `npm run build`           | Generate Prisma Client and compile `src/` to `dist/`   |
+| `npm start`               | Run compiled API server (`node dist/server.js`)        |
+| `npm run worker`          | Run background worker entry point via `tsx`            |
+| `npm run prisma:validate` | Validate `prisma/schema.prisma`                        |
+| `npm run prisma:generate` | Generate Prisma Client into `src/generated/prisma`     |
+| `npm run typecheck`       | Type-check `src/`, `tests/`, and `prisma.config.ts`    |
+| `npm run lint`            | Run ESLint across the repository                       |
+| `npm run format`          | Format files with Prettier                             |
+| `npm run format:check`    | Check formatting without modifying files               |
+| `npm test`                | Run all Vitest unit and integration tests              |
+| `npm run test:infra`      | Run PostgreSQL, Redis, and readiness integration tests |
+| `npm run test:coverage`   | Run tests with V8 coverage report                      |
 
-## Current Endpoints (Phase 1)
+## Current Endpoints
 
-| Method | Path      | Description                                                 |
-| ------ | --------- | ----------------------------------------------------------- |
-| `GET`  | `/`       | Basic service metadata                                      |
-| `GET`  | `/health` | Liveness check (`status`, `service`, `timestamp`, `uptime`) |
+| Method | Path      | Description                                                                             |
+| ------ | --------- | --------------------------------------------------------------------------------------- |
+| `GET`  | `/`       | Basic service metadata                                                                  |
+| `GET`  | `/health` | Liveness check (always `200` when the API process is alive)                             |
+| `GET`  | `/ready`  | Readiness check (`200` when PostgreSQL and Redis are `up`, `503` when either is `down`) |
+
+## Liveness vs. Readiness
+
+- **`GET /health` (Liveness)** verifies the HTTP process is running and responsive. It does not depend on external databases, so temporary dependency outages do not falsely mark the process as crashed.
+- **`GET /ready` (Readiness)** concurrently executes `SELECT 1` on PostgreSQL and `PING` on Redis with bounded `2000ms` timeouts, returning `200` only when both dependencies are reachable and `503` otherwise.
+
+## Troubleshooting Port Conflicts
+
+If `docker compose up -d` fails because `5433` or `6380` is already in use:
+
+```cmd
+netstat -ano | findstr :5433
+netstat -ano | findstr :6380
+```
+
+Stop only the conflicting process you own or update `POSTGRES_PORT` / `REDIS_PORT` (and matching URLs) in `.env`. Never stop unrelated containers (such as `hostel-postgres` on `5432` or `hostel-redis` on `6379`).
 
 ## Implementation Progress
 
-- **Phase 1 — Project Foundation**: **Implemented** (strict TypeScript ESM, Zod v4 env validation, Express 5 app/server separation, Pino structured logging with redaction, Helmet, request IDs, centralized error contract, liveness endpoint, worker stub, unit & integration tests).
-- **M1 — Auth & RBAC**: Planned
-- **M2 — Order State Machine & Idempotency**: Planned
-- **M3 — Redis GEO & Offline Detection**: Planned
-- **M4 — Queue-Driven Dispatch**: Planned
-- **M5 — SSE Live Tracking & ETA**: Planned
-- **M6 — Signed Payment Webhooks**: Planned
-- **M7 — AI Support Tools**: Planned
+- **Phase 1 — Project Foundation**: **Implemented**
+- **Phase 2A — Local Infrastructure Foundation**: **Implemented** (Docker Compose `postgres:16-alpine` & `redis:7.4-alpine`, Prisma 7 + `@prisma/adapter-pg`, `ioredis` singleton with bounded timeouts, `/ready` endpoint, graceful shutdown, unit/integration tests, and live outage/recovery verification).
+- **Phase 2B — Business Database Schema & Migrations**: Planned
+- **M1–M7 — Auth, Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned

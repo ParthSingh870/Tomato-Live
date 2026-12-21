@@ -9,20 +9,28 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "prisma generate && tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "worker": "tsx src/worker.ts",
     "worker:start": "node dist/worker.js",
+    "postinstall": "prisma generate",
+    "prisma:validate": "prisma validate",
+    "prisma:generate": "prisma generate",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
+    "test:infra": "vitest run tests/integration/database.test.ts tests/integration/redis.test.ts tests/integration/readiness.test.ts",
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "express": "^5.3.0",
     "helmet": "^9.0.0",
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
   },
@@ -30,15 +38,22 @@
     "@eslint/js": "^10.0.0",
     "@types/express": "^5.0.6",
     "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "prettier": "^3.10.3",
+    "prisma": "^7.10.1",
     "supertest": "^7.3.2",
     "tsx": "^4.23.16",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.31.0",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.1"
+    }
   }
 }

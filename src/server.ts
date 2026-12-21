@@ -1,50 +1,89 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
+import { closePrismaClient } from './infrastructure/database/prisma.js';
+import { closeRedisClient } from './infrastructure/redis/redis-client.js';
 
-const app = createApp();
-
-const server = app.listen(env.PORT, () => {
-  logger.info(
-    {
-      port: env.PORT,
-      environment: env.NODE_ENV,
-    },
-    'Tomato Live API server listening',
-  );
-});
-
-let isShuttingDown = false;
-
-function shutdown(signal: string): void {
-  if (isShuttingDown) {
-    return;
-  }
-  isShuttingDown = true;
-
-  logger.info({ signal }, 'Shutdown signal received, closing HTTP server');
-
-  const forceExitTimer = setTimeout(() => {
-    logger.error('Graceful shutdown timed out, forcing exit');
-    process.exit(1);
-  }, 10_000);
-  forceExitTimer.unref();
-
-  server.close((err) => {
-    clearTimeout(forceExitTimer);
-    if (err) {
-      logger.error({ err }, 'Error while closing HTTP server');
-      process.exit(1);
-    }
-    logger.info('HTTP server closed cleanly');
-    process.exit(0);
-  });
+export interface GracefulShutdownOptions {
+  closeServer: () => Promise<void>;
+  closeDatabase: () => Promise<void>;
+  closeRedis: () => Promise<void>;
+  onComplete?: (exitCode: number) => void;
+  timeoutMs?: number;
 }
 
-process.on('SIGINT', () => {
-  shutdown('SIGINT');
-});
+export function createShutdownHandler(options: GracefulShutdownOptions) {
+  let isShuttingDown = false;
+  let activePromise: Promise<void> | null = null;
 
-process.on('SIGTERM', () => {
-  shutdown('SIGTERM');
-});
+  return function handleShutdown(signal: string): Promise<void> {
+    if (isShuttingDown && activePromise) {
+      return activePromise;
+    }
+    isShuttingDown = true;
+
+    logger.info({ signal }, 'Shutdown signal received, closing server and connections');
+
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    const forceExitTimer = setTimeout(() => {
+      logger.error('Graceful shutdown timed out, forcing exit');
+      options.onComplete?.(1);
+    }, timeoutMs);
+    forceExitTimer.unref();
+
+    activePromise = (async () => {
+      let exitCode = 0;
+      try {
+        await options.closeServer();
+        await Promise.all([options.closeDatabase(), options.closeRedis()]);
+        logger.info('HTTP server and infrastructure connections closed cleanly');
+      } catch (err) {
+        exitCode = 1;
+        logger.error({ err }, 'Error during graceful shutdown');
+      } finally {
+        clearTimeout(forceExitTimer);
+        options.onComplete?.(exitCode);
+      }
+    })();
+
+    return activePromise;
+  };
+}
+
+if (env.NODE_ENV !== 'test') {
+  const app = createApp();
+
+  const server = app.listen(env.PORT, () => {
+    logger.info(
+      {
+        port: env.PORT,
+        environment: env.NODE_ENV,
+      },
+      'Tomato Live API server listening',
+    );
+  });
+
+  const shutdown = createShutdownHandler({
+    closeServer: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => {
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve();
+        });
+      }),
+    closeDatabase: closePrismaClient,
+    closeRedis: closeRedisClient,
+    onComplete: (code) => process.exit(code),
+  });
+
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
+}

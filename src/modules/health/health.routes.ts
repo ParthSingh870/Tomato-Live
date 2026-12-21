@@ -1,7 +1,13 @@
 import { Router } from 'express';
-import { getHealth, getServiceInfo } from './health.controller.js';
+import { createReadinessHandler, getHealth, getServiceInfo } from './health.controller.js';
+import type { ReadinessDependencies } from './readiness.service.js';
 
-export const healthRouter = Router();
+export function createHealthRouter(deps?: ReadinessDependencies): Router {
+  const router = Router();
 
-healthRouter.get('/', getServiceInfo);
-healthRouter.get('/health', getHealth);
+  router.get('/', getServiceInfo);
+  router.get('/health', getHealth);
+  router.get('/ready', createReadinessHandler(deps));
+
+  return router;
+}

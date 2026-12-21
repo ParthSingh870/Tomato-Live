@@ -7,12 +7,14 @@ import { createErrorHandler } from './middleware/error-handler.js';
 import { notFoundMiddleware } from './middleware/not-found.js';
 import { requestIdMiddleware } from './middleware/request-id.js';
 import { createRequestLogger } from './middleware/request-logger.js';
-import { healthRouter } from './modules/health/health.routes.js';
+import { createHealthRouter } from './modules/health/health.routes.js';
+import type { ReadinessDependencies } from './modules/health/readiness.service.js';
 
 export interface CreateAppOptions {
   logger?: Logger;
   isProduction?: boolean;
   jsonLimit?: string;
+  readinessDependencies?: ReadinessDependencies;
   registerTestRoutes?: (app: Express) => void;
 }
 
@@ -34,7 +36,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   app.use(express.json({ limit: jsonLimit }));
 
-  app.use('/', healthRouter);
+  app.use('/', createHealthRouter(options.readinessDependencies));
 
   if (options.registerTestRoutes) {
     options.registerTestRoutes(app);

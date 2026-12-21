@@ -1,40 +1,127 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseEnv } from '../../src/config/env.js';
+import { loadDotEnvIfPresent, parseEnv } from '../../src/config/env.js';
+
+const validBaseEnv = {
+  POSTGRES_USER: 'tomato_user',
+  POSTGRES_PASSWORD: 'local_pg_password',
+  POSTGRES_DB: 'tomato_live',
+  DATABASE_URL: 'postgresql://tomato_user:local_pg_password@127.0.0.1:5433/tomato_live',
+  REDIS_PASSWORD: 'local_redis_password',
+  REDIS_URL: 'redis://:local_redis_password@127.0.0.1:6380',
+};
 
 describe('parseEnv', () => {
   it('applies default environment values when optional variables are omitted', () => {
-    const parsed = parseEnv({});
+    const parsed = parseEnv(validBaseEnv);
 
     expect(parsed).toEqual({
+      ...validBaseEnv,
       NODE_ENV: 'development',
       PORT: 3001,
       LOG_LEVEL: 'info',
+      POSTGRES_HOST: '127.0.0.1',
+      POSTGRES_PORT: 5433,
+      REDIS_HOST: '127.0.0.1',
+      REDIS_PORT: 6380,
     });
   });
 
   it('accepts valid explicit environment variables', () => {
     const parsed = parseEnv({
+      ...validBaseEnv,
       NODE_ENV: 'production',
       PORT: '8080',
       LOG_LEVEL: 'warn',
+      POSTGRES_HOST: 'db.internal',
+      POSTGRES_PORT: '5434',
+      REDIS_HOST: 'redis.internal',
+      REDIS_PORT: '6381',
+      REDIS_URL: 'rediss://:local_redis_password@redis.internal:6381',
     });
 
-    expect(parsed).toEqual({
-      NODE_ENV: 'production',
-      PORT: 8080,
-      LOG_LEVEL: 'warn',
-    });
+    expect(parsed.NODE_ENV).toBe('production');
+    expect(parsed.PORT).toBe(8080);
+    expect(parsed.LOG_LEVEL).toBe('warn');
+    expect(parsed.POSTGRES_PORT).toBe(5434);
+    expect(parsed.REDIS_PORT).toBe(6381);
   });
 
   it('rejects invalid NODE_ENV and LOG_LEVEL values', () => {
-    expect(() => parseEnv({ NODE_ENV: 'staging' })).toThrow(/Invalid environment configuration/);
-    expect(() => parseEnv({ LOG_LEVEL: 'verbose' })).toThrow(/Invalid environment configuration/);
+    expect(() => parseEnv({ ...validBaseEnv, NODE_ENV: 'staging' })).toThrow(
+      /Invalid environment configuration/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, LOG_LEVEL: 'verbose' })).toThrow(
+      /Invalid environment configuration/,
+    );
   });
 
   it.each(['', 'abc', '0', '-1', '65536', '3001.5'])(
-    'rejects invalid PORT value: %s',
+    'rejects invalid PORT, POSTGRES_PORT, and REDIS_PORT value: %s',
     (invalidPort) => {
-      expect(() => parseEnv({ PORT: invalidPort })).toThrow(/Invalid environment configuration/);
+      expect(() => parseEnv({ ...validBaseEnv, PORT: invalidPort })).toThrow(
+        /Invalid environment configuration/,
+      );
+      expect(() => parseEnv({ ...validBaseEnv, POSTGRES_PORT: invalidPort })).toThrow(
+        /Invalid environment configuration/,
+      );
+      expect(() => parseEnv({ ...validBaseEnv, REDIS_PORT: invalidPort })).toThrow(
+        /Invalid environment configuration/,
+      );
     },
   );
+
+  it('rejects invalid DATABASE_URL and REDIS_URL values', () => {
+    expect(() =>
+      parseEnv({ ...validBaseEnv, DATABASE_URL: 'http://localhost:5433/tomato_live' }),
+    ).toThrow(/DATABASE_URL/);
+    expect(() => parseEnv({ ...validBaseEnv, DATABASE_URL: 'not-a-url' })).toThrow(/DATABASE_URL/);
+    expect(() => parseEnv({ ...validBaseEnv, REDIS_URL: 'https://localhost:6380' })).toThrow(
+      /REDIS_URL/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, REDIS_URL: 'not-a-url' })).toThrow(/REDIS_URL/);
+  });
+
+  it('rejects empty required credentials', () => {
+    expect(() => parseEnv({ ...validBaseEnv, POSTGRES_USER: '' })).toThrow(/POSTGRES_USER/);
+    expect(() => parseEnv({ ...validBaseEnv, POSTGRES_PASSWORD: '   ' })).toThrow(
+      /POSTGRES_PASSWORD/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, POSTGRES_DB: '' })).toThrow(/POSTGRES_DB/);
+    expect(() => parseEnv({ ...validBaseEnv, REDIS_PASSWORD: '' })).toThrow(/REDIS_PASSWORD/);
+  });
+
+  it('preserves existing process.env precedence when loading .env file', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'tomato-env-test-'));
+    const tempEnvPath = join(tempDir, '.env');
+    writeFileSync(tempEnvPath, 'PORT=4999\nTOMATO_TEST_LOADED_FROM_FILE=yes\n', 'utf8');
+
+    const prevNodeEnv = process.env['NODE_ENV'];
+    const prevPort = process.env['PORT'];
+    const prevLoaded = process.env['TOMATO_TEST_LOADED_FROM_FILE'];
+
+    try {
+      process.env['NODE_ENV'] = 'development';
+      process.env['PORT'] = '3999';
+      delete process.env['TOMATO_TEST_LOADED_FROM_FILE'];
+
+      loadDotEnvIfPresent(tempEnvPath);
+
+      expect(process.env['PORT']).toBe('3999');
+      expect(process.env['TOMATO_TEST_LOADED_FROM_FILE']).toBe('yes');
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env['NODE_ENV'];
+      else process.env['NODE_ENV'] = prevNodeEnv;
+
+      if (prevPort === undefined) delete process.env['PORT'];
+      else process.env['PORT'] = prevPort;
+
+      if (prevLoaded === undefined) delete process.env['TOMATO_TEST_LOADED_FROM_FILE'];
+      else process.env['TOMATO_TEST_LOADED_FROM_FILE'] = prevLoaded;
+
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

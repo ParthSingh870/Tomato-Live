@@ -14,6 +14,17 @@ export interface HealthResponseBody {
   uptime: number;
 }
 
+export type DependencyStatus = 'up' | 'down';
+
+export interface ReadinessResponseBody {
+  status: 'ready' | 'not_ready';
+  dependencies: {
+    postgres: DependencyStatus;
+    redis: DependencyStatus;
+  };
+  timestamp: string;
+}
+
 export interface ServiceInfoResponseBody {
   service: string;
   version: string;
