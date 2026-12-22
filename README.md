@@ -87,16 +87,20 @@ npx prisma generate
 
 ## Current Endpoints
 
-| Method | Path               | Description                                                                             |
-| ------ | ------------------ | --------------------------------------------------------------------------------------- |
-| `GET`  | `/`                | Basic service metadata                                                                  |
-| `GET`  | `/health`          | Liveness check (always `200` when the API process is alive)                             |
-| `GET`  | `/ready`           | Readiness check (`200` when PostgreSQL and Redis are `up`, `503` when either is `down`) |
-| `GET`  | `/docs`            | Swagger UI OpenAPI documentation                                                        |
-| `GET`  | `/openapi.json`    | OpenAPI 3.0.3 specification JSON                                                        |
-| `POST` | `/api/auth/login`  | Credentialed login (returns JWT + safe user info)                                       |
-| `GET`  | `/api/auth/me`     | Authenticated principal identity (`Bearer` JWT required)                                |
-| `POST` | `/api/eval/actors` | Bulk evaluation actor creation (enabled only when `ENABLE_EVAL_ACTORS=true`)            |
+| Method | Path                        | Description                                                                                              |
+| ------ | --------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/`                         | Basic service metadata                                                                                   |
+| `GET`  | `/health`                   | Liveness check (always `200` when the API process is alive)                                              |
+| `GET`  | `/ready`                    | Readiness check (`200` when PostgreSQL and Redis are `up`, `503` when either is `down`)                  |
+| `GET`  | `/docs`                     | Swagger UI OpenAPI documentation                                                                         |
+| `GET`  | `/openapi.json`             | OpenAPI 3.0.3 specification JSON                                                                         |
+| `POST` | `/api/auth/login`           | Credentialed login (returns JWT + safe user info)                                                        |
+| `GET`  | `/api/auth/me`              | Authenticated principal identity (`Bearer` JWT required)                                                 |
+| `POST` | `/api/eval/actors`          | Bulk evaluation actor creation (enabled only when `ENABLE_EVAL_ACTORS=true`)                             |
+| `GET`  | `/api/restaurants/:id/menu` | Active restaurant menu discovery with server-side prices (`CUSTOMER`, owner, `ADMIN`)                    |
+| `POST` | `/api/orders`               | Idempotent order creation (`CUSTOMER`, `Idempotency-Key` required)                                       |
+| `GET`  | `/api/orders/:id`           | Retrieve order details (owner customer/restaurant, assigned rider, or `ADMIN`)                           |
+| `POST` | `/api/orders/:id/status`    | Role-guarded order state machine transition (`ACCEPTED`, `READY`, `PICKED_UP`, `DELIVERED`, `CANCELLED`) |
 
 ## Liveness vs. Readiness
 
@@ -122,5 +126,6 @@ Stop only the conflicting process you own or update `POSTGRES_PORT` / `REDIS_POR
 - **Phase 2B.2 — PostgreSQL Migrations, Constraints & Triggers**: **Implemented** (`20261221165639_init_business_schema`, `20261221165700_db_invariants`, 60 `CHECK` constraints, 4 triggers, 20 rollback-safe smoke tests; see [docs/database.md](docs/database.md))
 - **Phase 2B.3 — Concurrency & Database Invariant Verification**: **Implemented** (isolated `tomato_live_test`, catalog & constraint suite, S1–S11 concurrency race suite, 15 invariant checks; see [docs/concurrency-testing.md](docs/concurrency-testing.md))
 - **Phase 3 — Auth, RBAC, Evaluation Actors & OpenAPI**: **Implemented** (HS256 JWT via `jose`, `scrypt` password verification, `requireAuth`/`requireRoles`/`requireSelfOrAdmin`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/eval/actors`, Swagger UI `/docs`; see [docs/authentication.md](docs/authentication.md))
-- **Phase 4+ — Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned
+- **Phase 4 — Orders, State Machine, Pricing & Idempotency**: **Implemented** (`GET /api/restaurants/:id/menu`, `POST /api/orders`, `GET /api/orders/:id`, `POST /api/orders/:id/status`, centralized paise/rupee money utility, PostgreSQL `ON CONFLICT` idempotency, `Order -> DispatchOffer -> Rider` row locking; see [docs/orders.md](docs/orders.md))
+- **Phase 5+ — Payments, GEO, Dispatch, SSE, AI Support**: Planned
 - **M1–M7 — Auth, Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned

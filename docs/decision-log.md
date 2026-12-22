@@ -171,3 +171,13 @@
 - **Decision**: Add a narrowly scoped npm override `"prisma": { "mysql2": "3.25.0" }` in `package.json`, preserving `"@prisma/config": { "effect": "3.22.1" }`.
 - **Reason**: `prisma@7.10.1` pins `mysql2@"3.24.4"` (and `@prisma/client@7.10.1` declares `peerOptional prisma@"*"`), causing `GHSA-f763-mv98-7rv9` to appear in both `npm audit` and `npm audit --omit=dev`. Even though Tomato Live uses PostgreSQL via `@prisma/adapter-pg` rather than MySQL, overriding `mysql2` to `3.25.0` resolves the advisory without downgrading Prisma to 6.x.
 - **Removal Condition**: Remove this override once a stable Prisma 7.x release updates its `mysql2` dependency to `>=3.25.0`.
+
+### 30. Phase 4 Order Pricing, Idempotency & Locking Boundaries
+
+- **Decision**: Store integer paise in PostgreSQL while exposing numeric rupees (`paise / 100`) at the HTTP boundary via `src/shared/money/money.ts`; enforce `Idempotency-Key` via a fast-path replay check (for replays after menu changes/deactivation) backed by atomic `INSERT ... ON CONFLICT (customer_id, idempotency_key) DO NOTHING` + `SELECT`; lock `Order -> DispatchOffer -> Rider` in `POST /api/orders/:id/status` and let triggers maintain capacity counters.
+- **Reason**: Eliminates floating-point rounding bugs in totals, preserves original snapshots on replay even after menu updates, prevents race-condition duplicates under concurrent HTTP requests, and enforces deadlock-free row locking aligned with PostgreSQL triggers.
+
+### 31. Phase 4.1 Hardening (Client-Only Fingerprint, Exact Decimal Parsing, `FOR SHARE` Menu Read, Auth-First Disclosure)
+
+- **Decision**: Hash omitted `delivery_location` as `null` (decoupled from mutable `customers.home_lat/home_lng`), normalize UUIDs to lowercase while keeping `Idempotency-Key` case-sensitive, unwrap Prisma 7 `Pxxxx` codes to inspect `meta.driverAdapterError.cause.originalCode`, parse rupees via exact decimal strings, authorize order ownership before checking target `PLACED`, and lock `menu_items` `FOR SHARE` inside `createOrderIdempotent`.
+- **Reason**: Prevents customer address updates from breaking idempotent replays, prevents case-sensitive UUID lookup/aggregation bugs, ensures real PostgreSQL trigger/constraint SQLSTATEs map to accurate HTTP errors, eliminates sub-paise epsilon rounding, prevents status disclosure to unauthorized callers, and guarantees consistent menu snapshots.

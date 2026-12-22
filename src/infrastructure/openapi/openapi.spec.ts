@@ -8,6 +8,12 @@ import {
   evalActorsBodySchema,
   evalActorsResponseSchema,
 } from '../../modules/evaluation/evaluation.schemas.js';
+import {
+  createOrderBodySchema,
+  orderResponseSchema,
+  updateOrderStatusBodySchema,
+} from '../../modules/orders/order.schemas.js';
+import { restaurantMenuResponseSchema } from '../../modules/restaurants/restaurant.schemas.js';
 
 function zodToOpenApiSchema(
   schema: z.ZodType,
@@ -68,6 +74,10 @@ export function buildOpenApiDocument(): Record<string, unknown> {
             'Harmless unknown metadata is stripped. Explicitly protected identity/privilege fields (admins, admin, isAdmin, role, roles, passwordHash, isEval, permissions) are rejected with 400 VALIDATION_ERROR.',
         },
         EvalActorsResponse: zodToOpenApiSchema(evalActorsResponseSchema, 'output'),
+        RestaurantMenuResponse: zodToOpenApiSchema(restaurantMenuResponseSchema, 'output'),
+        CreateOrderRequest: zodToOpenApiSchema(createOrderBodySchema, 'input'),
+        UpdateOrderStatusRequest: zodToOpenApiSchema(updateOrderStatusBodySchema, 'input'),
+        OrderResponse: zodToOpenApiSchema(orderResponseSchema, 'output'),
       },
       responses: {
         UnauthorizedError: {
@@ -279,6 +289,192 @@ export function buildOpenApiDocument(): Record<string, unknown> {
             '400': { $ref: '#/components/responses/ValidationError' },
             '404': {
               description: 'Returned when ENABLE_EVAL_ACTORS=false',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/restaurants/{id}/menu': {
+        get: {
+          tags: ['Restaurants'],
+          summary: 'Get active menu items for a restaurant',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Active menu items with server-side prices in rupees',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/RestaurantMenuResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '404': {
+              description: 'Restaurant not found',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/orders': {
+        post: {
+          tags: ['Orders'],
+          summary: 'Create an order idempotently (CUSTOMER only)',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'Idempotency-Key',
+              in: 'header',
+              required: true,
+              description:
+                'Client-generated printable ASCII key (1-255 chars, no whitespace). Same customer + same key + same payload replays the current order (200); different payload returns 409 IDEMPOTENCY_CONFLICT.',
+              schema: { type: 'string', minLength: 1, maxLength: 255 },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/CreateOrderRequest' },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'New order created in PLACED state',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/OrderResponse' },
+                },
+              },
+            },
+            '200': {
+              description: 'Idempotent replay returning current order state',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/OrderResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '404': {
+              description: 'Restaurant or menu item not found',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '409': {
+              description: 'Idempotency conflict or unavailable menu item',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/orders/{id}': {
+        get: {
+          tags: ['Orders'],
+          summary: 'Get order details for authorized owner, assigned rider, or admin',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Order details',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/OrderResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '404': {
+              description: 'Order not found',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/orders/{id}/status': {
+        post: {
+          tags: ['Orders'],
+          summary: 'Transition order status through the role-guarded state machine',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/UpdateOrderStatusRequest' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Order transitioned or idempotent same-status repeat',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/OrderResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '404': {
+              description: 'Order not found',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '409': {
+              description: 'Illegal transition, payment required, or assignment required',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/ErrorResponse' },

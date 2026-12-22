@@ -14,6 +14,10 @@ import type { EvaluationControllerOptions } from './modules/evaluation/evaluatio
 import { createEvaluationRouter } from './modules/evaluation/evaluation.routes.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
 import type { ReadinessDependencies } from './modules/health/readiness.service.js';
+import type { OrderControllerOptions } from './modules/orders/order.controller.js';
+import { createOrderRouter } from './modules/orders/order.routes.js';
+import type { RestaurantControllerOptions } from './modules/restaurants/restaurant.controller.js';
+import { createRestaurantRouter } from './modules/restaurants/restaurant.routes.js';
 
 export interface CreateAppOptions {
   logger?: Logger;
@@ -22,6 +26,8 @@ export interface CreateAppOptions {
   readinessDependencies?: ReadinessDependencies;
   authOptions?: AuthenticateOptions;
   evalOptions?: EvaluationControllerOptions;
+  restaurantOptions?: RestaurantControllerOptions;
+  orderOptions?: OrderControllerOptions;
   registerTestRoutes?: (app: Express) => void;
 }
 
@@ -48,6 +54,20 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use('/', createOpenApiRouter());
   app.use('/api/auth', createAuthRouter(options.authOptions));
   app.use('/api/eval', createEvaluationRouter(options.evalOptions));
+  app.use(
+    '/api/restaurants',
+    createRestaurantRouter({
+      ...(options.authOptions ? { authOptions: options.authOptions } : {}),
+      ...options.restaurantOptions,
+    }),
+  );
+  app.use(
+    '/api/orders',
+    createOrderRouter({
+      ...(options.authOptions ? { authOptions: options.authOptions } : {}),
+      ...options.orderOptions,
+    }),
+  );
 
   if (options.registerTestRoutes) {
     options.registerTestRoutes(app);
