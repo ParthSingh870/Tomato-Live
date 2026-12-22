@@ -20,6 +20,8 @@ import type { PaymentControllerOptions } from './modules/payments/payment.contro
 import { createPaymentRouter } from './modules/payments/payment.routes.js';
 import type { RestaurantControllerOptions } from './modules/restaurants/restaurant.controller.js';
 import { createRestaurantRouter } from './modules/restaurants/restaurant.routes.js';
+import type { RiderControllerOptions } from './modules/riders/rider.controller.js';
+import { createRiderRouter } from './modules/riders/rider.routes.js';
 
 export interface CreateAppOptions {
   logger?: Logger;
@@ -31,6 +33,7 @@ export interface CreateAppOptions {
   restaurantOptions?: RestaurantControllerOptions;
   orderOptions?: OrderControllerOptions;
   paymentOptions?: PaymentControllerOptions;
+  riderOptions?: RiderControllerOptions;
   registerTestRoutes?: (app: Express) => void;
 }
 
@@ -75,6 +78,13 @@ export function createApp(options: CreateAppOptions = {}): Express {
     }),
   );
   app.use('/api/payments', createPaymentRouter(options.paymentOptions));
+  app.use(
+    '/api/riders',
+    createRiderRouter({
+      ...(options.authOptions ? { authOptions: options.authOptions } : {}),
+      ...options.riderOptions,
+    }),
+  );
 
   if (options.registerTestRoutes) {
     options.registerTestRoutes(app);

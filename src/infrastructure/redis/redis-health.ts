@@ -1,4 +1,4 @@
-import { getRedisClient } from './redis-client.js';
+import { ensureRedisConnected, getRedisClient } from './redis-client.js';
 import type { DependencyStatus } from '../../shared/types/http.js';
 
 export interface RedisHealthOptions {
@@ -11,11 +11,7 @@ export async function checkRedisHealth(
 ): Promise<DependencyStatus> {
   const timeoutMs = options.timeoutMs ?? 2000;
   const runPing =
-    options.pingFn ??
-    (() => {
-      const redis = getRedisClient();
-      return redis.ping();
-    });
+    options.pingFn ?? (() => ensureRedisConnected(getRedisClient()).then((redis) => redis.ping()));
 
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 

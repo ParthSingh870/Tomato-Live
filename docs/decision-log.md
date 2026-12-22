@@ -191,3 +191,13 @@
 
 - **Decision**: Add `src/modules/orders/order-input.ts` supporting canonical fields, camelCase/alias inputs, and case-insensitive restaurant-scoped item `name` resolution while keeping database `price_paise` authoritative; preserve canonical `{ menu_item_id, quantity }` hash encoding for ID-only items; map `TL001`, `TL002` (message-aware), `TL003`, `riders_capacity_not_exceeded`, and `dispatch_offers_one_active_claim_per_order` in `pg-errors.ts`; support strictly parsed decimal amount strings and untrimmed opaque `id` on `POST /api/payments/webhook`.
 - **Reason**: Supports evaluator callers that lack menu item IDs without weakening server-side pricing or idempotency, prepares precise dispatch error mapping for Phase 6, and handles string-encoded payment amounts safely without `z.coerce.number()`.
+
+### 34. Phase 6 Rider Location Ingestion, Redis `TIME` & Progressive Candidate Search
+
+- **Decision**: Use atomic Redis Lua (`UPDATE_LOCATION_LUA` & `CLEANUP_STALE_RIDERS_LUA`) keyed with `{riders}` hash tags, Redis `TIME` as the shared freshness clock, `enableOfflineQueue: false` on the API Redis client, progressive `GEOSEARCH` expansion (without `COUNT ANY`), and batch PostgreSQL `riders` capacity lookup.
+- **Reason**: Guarantees 1-RTT atomic GEO + freshness + hash updates without clock skew across API instances, prevents replaying stale queued pings after Redis outages, avoids false no-rider results when the nearest 20 riders are offline or full, and keeps PostgreSQL as the authoritative capacity source without writing every 5s GPS ping to SQL.
+
+### 35. Phase 6.1 Rider Location Hardening (Cold-Start, Haversine Consistency, Scan Truncation & Lua Safety)
+
+- **Decision**: Serialize concurrent lazy Redis initialization via a `WeakMap` in `ensureRedisConnected()`, set `autoResendUnfulfilledCommands: false` on `getLocationRedisClient()`, recompute Haversine distances from latest `getLatestLocationsBatch()` coordinates in `RiderSearchService` (plus `revalidateCandidateForPickup()` for Phase 7), propagate pipeline/reply errors as `503 LOCATION_SERVICE_UNAVAILABLE`, distinguish `radiusExhausted` from `searchTruncated` (`503 RIDER_SEARCH_SCAN_LIMIT_REACHED` when 0 candidates are found due to `RIDER_SEARCH_MAX_SCAN_COUNT`), validate Lua args/key `TYPE`s upfront, and remove dynamic key deletion from `CLEANUP_STALE_RIDERS_LUA` (relying on `EXPIRE` for `location:<id>` hashes).
+- **Reason**: Prevents cold-start `connecting` races and post-reconnect replay of unfulfilled GPS writes, eliminates stale `GEOSEARCH` distance mismatches when riders move between reads, avoids masking Redis outages or scan truncation as 0 available riders, and keeps Redis Lua scripts cluster-safe and race-free.

@@ -3,6 +3,7 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { closePrismaClient } from './infrastructure/database/prisma.js';
 import { closeRedisClient } from './infrastructure/redis/redis-client.js';
+import { startRiderLocationCleanupLifecycle } from './modules/riders/rider-cleanup.lifecycle.js';
 
 export interface GracefulShutdownOptions {
   closeServer: () => Promise<void>;
@@ -52,6 +53,7 @@ export function createShutdownHandler(options: GracefulShutdownOptions) {
 
 if (env.NODE_ENV !== 'test') {
   const app = createApp();
+  const cleanupLifecycle = startRiderLocationCleanupLifecycle();
 
   const server = app.listen(env.PORT, () => {
     logger.info(
@@ -66,6 +68,7 @@ if (env.NODE_ENV !== 'test') {
   const shutdown = createShutdownHandler({
     closeServer: () =>
       new Promise<void>((resolve, reject) => {
+        cleanupLifecycle.stop();
         server.close((err) => {
           if (err) {
             reject(err);

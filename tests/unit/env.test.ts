@@ -37,7 +37,33 @@ describe('parseEnv', () => {
       EVAL_MAX_CUSTOMERS: 1000,
       PAYMENT_WEBHOOK_TOLERANCE_SECONDS: 300,
       PAYMENT_AMOUNT_UNIT: 'RUPEES',
+      RIDER_OFFLINE_AFTER_SECONDS: 60,
+      RIDER_SEARCH_RADIUS_KM: 5,
+      RIDER_SEARCH_INITIAL_COUNT: 20,
+      RIDER_SEARCH_MAX_SCAN_COUNT: 10_000,
+      RIDER_LOCATION_CLEANUP_INTERVAL_SECONDS: 30,
+      RIDER_LOCATION_CLEANUP_BATCH_SIZE: 500,
+      REDIS_KEY_PREFIX: 'tomato-live',
     });
+  });
+
+  it('validates rider location and Redis key prefix configuration', () => {
+    expect(
+      parseEnv({
+        ...validBaseEnv,
+        RIDER_OFFLINE_AFTER_SECONDS: '60',
+        REDIS_KEY_PREFIX: 'custom_pfx',
+      }).REDIS_KEY_PREFIX,
+    ).toBe('custom_pfx');
+    expect(() => parseEnv({ ...validBaseEnv, RIDER_OFFLINE_AFTER_SECONDS: '1' })).toThrow(
+      /RIDER_OFFLINE_AFTER_SECONDS/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, RIDER_SEARCH_RADIUS_KM: '0' })).toThrow(
+      /RIDER_SEARCH_RADIUS_KM/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, REDIS_KEY_PREFIX: 'bad prefix!' })).toThrow(
+      /REDIS_KEY_PREFIX/,
+    );
   });
 
   it('validates PAYMENT_WEBHOOK_SECRET, tolerance seconds, and PAYMENT_AMOUNT_UNIT', () => {

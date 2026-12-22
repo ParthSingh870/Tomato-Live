@@ -65,8 +65,42 @@ describe('OpenAPI documentation endpoints', () => {
         '/api/orders/{id}',
         '/api/orders/{id}/status',
         '/api/payments/webhook',
+        '/api/riders/{id}/location',
       ]),
     );
+
+    const riderLocOp = (
+      doc.paths['/api/riders/{id}/location'] as {
+        post: {
+          security?: Array<Record<string, unknown>>;
+          parameters?: Array<{ name: string; in: string; required?: boolean }>;
+          responses: Record<string, unknown>;
+        };
+      }
+    ).post;
+    expect(riderLocOp.security).toEqual([{ bearerAuth: [] }]);
+    expect(
+      riderLocOp.parameters?.some((p) => p.name === 'id' && p.in === 'path' && p.required === true),
+    ).toBe(true);
+    expect(Object.keys(riderLocOp.responses)).toEqual(
+      expect.arrayContaining(['200', '400', '401', '403', '503']),
+    );
+
+    const riderLocSchema = (
+      doc.components.schemas as Record<
+        string,
+        { allOf?: Array<{ anyOf?: Array<{ required?: string[] }> }>; description?: string }
+      >
+    )['RiderLocationRequest'];
+    expect(riderLocSchema?.allOf).toHaveLength(2);
+    expect(riderLocSchema?.allOf?.[0]?.anyOf).toEqual([
+      { required: ['lat'] },
+      { required: ['latitude'] },
+    ]);
+    expect(riderLocSchema?.allOf?.[1]?.anyOf).toEqual([
+      { required: ['lng'] },
+      { required: ['longitude'] },
+    ]);
 
     const webhookOp = (
       doc.paths['/api/payments/webhook'] as {

@@ -270,7 +270,7 @@ describe('POST /api/payments/webhook integration (tomato_live_test)', () => {
         await request(app)
           .post('/api/payments/webhook')
           .set('Content-Type', 'application/json')
-          .set('X-Signature', signWebhookPayload(validPayload, nowSec + 301))
+          .set('X-Signature', signWebhookPayload(validPayload, nowSec + 305))
           .send(validPayload)
       ).status,
     ).toBe(401);

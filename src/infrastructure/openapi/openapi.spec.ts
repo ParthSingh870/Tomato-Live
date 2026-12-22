@@ -18,6 +18,10 @@ import {
   paymentWebhookResponseSchema,
 } from '../../modules/payments/payment.schemas.js';
 import { restaurantMenuResponseSchema } from '../../modules/restaurants/restaurant.schemas.js';
+import {
+  riderLocationResponseSchema,
+  updateRiderLocationBodySchema,
+} from '../../modules/riders/rider.schemas.js';
 
 function zodToOpenApiSchema(
   schema: z.ZodType,
@@ -88,6 +92,16 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         OrderResponse: zodToOpenApiSchema(orderResponseSchema, 'output'),
         PaymentWebhookRequest: zodToOpenApiSchema(paymentWebhookBodySchema, 'input'),
         PaymentWebhookResponse: zodToOpenApiSchema(paymentWebhookResponseSchema, 'output'),
+        RiderLocationRequest: {
+          ...zodToOpenApiSchema(updateRiderLocationBodySchema, 'input'),
+          allOf: [
+            { anyOf: [{ required: ['lat'] }, { required: ['latitude'] }] },
+            { anyOf: [{ required: ['lng'] }, { required: ['longitude'] }] },
+          ],
+          description:
+            'Requires one latitude field (lat or latitude) in [-85.05112878, 85.05112878] and one longitude field (lng or longitude) in [-180, 180]. Conflicting aliases are rejected with 400 VALIDATION_ERROR. Requires RIDER self authentication (403 FORBIDDEN otherwise). Riders silent for >= 60s become offline; Redis unavailability returns 503 LOCATION_SERVICE_UNAVAILABLE.',
+        },
+        RiderLocationResponse: zodToOpenApiSchema(riderLocationResponseSchema, 'output'),
       },
       responses: {
         UnauthorizedError: {
@@ -573,6 +587,53 @@ export function buildOpenApiDocument(): Record<string, unknown> {
             },
             '415': {
               description: 'Unsupported Content-Encoding on webhook body',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/riders/{id}/location': {
+        post: {
+          tags: ['Riders'],
+          summary: 'Ingest latest rider GPS location (RIDER self only)',
+          description:
+            'Stores latest rider coordinates atomically in Redis GEO and refreshes the 60-second online freshness window using authoritative Redis TIME.',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/RiderLocationRequest' },
+                example: { lat: 25.61, lng: 85.12 },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Location accepted and rider marked online',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/RiderLocationResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '503': {
+              description: 'Redis location service temporarily unavailable',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/ErrorResponse' },

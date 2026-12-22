@@ -102,6 +102,7 @@ npx prisma generate
 | `GET`  | `/api/orders/:id`           | Retrieve order details (owner customer/restaurant, assigned rider, or `ADMIN`)                           |
 | `POST` | `/api/orders/:id/status`    | Role-guarded order state machine transition (`ACCEPTED`, `READY`, `PICKED_UP`, `DELIVERED`, `CANCELLED`) |
 | `POST` | `/api/payments/webhook`     | Signed payment webhook (`X-Signature` HMAC-SHA256, durable `PaymentEvent` idempotency)                   |
+| `POST` | `/api/riders/:id/location`  | High-frequency rider GPS ingestion into Redis GEO (`RIDER` self only)                                    |
 
 ## Liveness vs. Readiness
 
@@ -134,5 +135,6 @@ Stop only the conflicting process you own or update `POSTGRES_PORT` / `REDIS_POR
 
 - Set `ENABLE_EVAL_ACTORS=true` in the evaluation deployment environment.
 - Configure `PAYMENT_WEBHOOK_SECRET` in the deployment environment using the competition-provided test credential (never commit secrets).
-- **Phase 6+ — GEO, Dispatch, SSE, AI Support**: Planned
+- **Phase 6 & 6.1 — Rider Locations, Redis GEO & Nearest Search**: **Implemented** (`POST /api/riders/:id/location`, atomic Lua ingestion & type/arg guards, `autoResendUnfulfilledCommands: false`, concurrency-safe `ensureRedisConnected`, Haversine distance recomputation from latest metadata, `revalidateCandidateForPickup`, explicit scan-limit reporting, L1–L6 concurrency tests, `verify:locations`, and `benchmark:locations`; see [docs/rider-locations.md](docs/rider-locations.md))
+- **Phase 7+ — Dispatch Queues, SSE Live Tracking, AI Support**: Planned
 - **M1–M7 — Auth, Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned

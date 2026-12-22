@@ -126,6 +126,44 @@ const envSchema = z.object({
     86_400,
   ),
   PAYMENT_AMOUNT_UNIT: z.enum(['RUPEES', 'PAISE']).default('RUPEES'),
+
+  RIDER_OFFLINE_AFTER_SECONDS: intRangeField('RIDER_OFFLINE_AFTER_SECONDS', 60, 5, 3600),
+  RIDER_SEARCH_RADIUS_KM: z
+    .string()
+    .optional()
+    .transform((val, ctx) => {
+      if (val === undefined) {
+        return 5;
+      }
+      const parsed = Number(val.trim());
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'RIDER_SEARCH_RADIUS_KM must be a positive number between 0 and 100',
+        });
+        return z.NEVER;
+      }
+      return parsed;
+    }),
+  RIDER_SEARCH_INITIAL_COUNT: intRangeField('RIDER_SEARCH_INITIAL_COUNT', 20, 1, 500),
+  RIDER_SEARCH_MAX_SCAN_COUNT: intRangeField('RIDER_SEARCH_MAX_SCAN_COUNT', 10_000, 1, 100_000),
+  RIDER_LOCATION_CLEANUP_INTERVAL_SECONDS: intRangeField(
+    'RIDER_LOCATION_CLEANUP_INTERVAL_SECONDS',
+    30,
+    5,
+    3600,
+  ),
+  RIDER_LOCATION_CLEANUP_BATCH_SIZE: intRangeField(
+    'RIDER_LOCATION_CLEANUP_BATCH_SIZE',
+    500,
+    1,
+    5000,
+  ),
+  REDIS_KEY_PREFIX: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{1,40}$/, 'REDIS_KEY_PREFIX must be 1-40 alphanumeric/_/- characters')
+    .default('tomato-live'),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -157,6 +195,13 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
     PAYMENT_WEBHOOK_SECRET: rawEnv['PAYMENT_WEBHOOK_SECRET'],
     PAYMENT_WEBHOOK_TOLERANCE_SECONDS: rawEnv['PAYMENT_WEBHOOK_TOLERANCE_SECONDS'],
     PAYMENT_AMOUNT_UNIT: rawEnv['PAYMENT_AMOUNT_UNIT'],
+    RIDER_OFFLINE_AFTER_SECONDS: rawEnv['RIDER_OFFLINE_AFTER_SECONDS'],
+    RIDER_SEARCH_RADIUS_KM: rawEnv['RIDER_SEARCH_RADIUS_KM'],
+    RIDER_SEARCH_INITIAL_COUNT: rawEnv['RIDER_SEARCH_INITIAL_COUNT'],
+    RIDER_SEARCH_MAX_SCAN_COUNT: rawEnv['RIDER_SEARCH_MAX_SCAN_COUNT'],
+    RIDER_LOCATION_CLEANUP_INTERVAL_SECONDS: rawEnv['RIDER_LOCATION_CLEANUP_INTERVAL_SECONDS'],
+    RIDER_LOCATION_CLEANUP_BATCH_SIZE: rawEnv['RIDER_LOCATION_CLEANUP_BATCH_SIZE'],
+    REDIS_KEY_PREFIX: rawEnv['REDIS_KEY_PREFIX'],
   });
 
   if (!result.success) {
