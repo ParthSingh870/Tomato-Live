@@ -11,6 +11,7 @@ const validBaseEnv = {
   DATABASE_URL: 'postgresql://tomato_user:local_pg_password@127.0.0.1:5433/tomato_live',
   REDIS_PASSWORD: 'local_redis_password',
   REDIS_URL: 'redis://:local_redis_password@127.0.0.1:6380',
+  JWT_SECRET: 'test_only_jwt_secret_minimum_32_characters_long_123456',
 };
 
 describe('parseEnv', () => {
@@ -26,7 +27,25 @@ describe('parseEnv', () => {
       POSTGRES_PORT: 5433,
       REDIS_HOST: '127.0.0.1',
       REDIS_PORT: 6380,
+      JWT_ISSUER: 'tomato-live',
+      JWT_AUDIENCE: 'tomato-live-api',
+      JWT_EXPIRES_IN_SECONDS: 43_200,
+      ENABLE_EVAL_ACTORS: false,
+      EVAL_MAX_RIDERS: 500,
+      EVAL_MAX_RESTAURANTS: 100,
+      EVAL_MAX_CUSTOMERS: 1000,
     });
+  });
+
+  it('validates JWT_SECRET and explicit boolean parsing for ENABLE_EVAL_ACTORS', () => {
+    expect(() => parseEnv({ ...validBaseEnv, JWT_SECRET: 'too-short' })).toThrow(/JWT_SECRET/);
+    expect(parseEnv({ ...validBaseEnv, ENABLE_EVAL_ACTORS: 'true' }).ENABLE_EVAL_ACTORS).toBe(true);
+    expect(parseEnv({ ...validBaseEnv, ENABLE_EVAL_ACTORS: 'false' }).ENABLE_EVAL_ACTORS).toBe(
+      false,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, ENABLE_EVAL_ACTORS: 'yes' })).toThrow(
+      /ENABLE_EVAL_ACTORS/,
+    );
   });
 
   it('accepts valid explicit environment variables', () => {

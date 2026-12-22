@@ -27,20 +27,21 @@ In food delivery dispatch, simultaneous HTTP requests and background worker jobs
 | **S1**   | Order lock held across offer expiration                  | 2 competing connections + 1 probe               | `clock_timestamp()` rejects late accept; expiry releases reservation once                                      |
 | **S2**   | 20 riders competing for 1 `READY` order                  | 20 connections (direct + locked tx)             | Exactly 1 active claim (`23505` / `ALREADY_CLAIMED` on the other 19)                                           |
 | **S3**   | 10 `READY` orders competing for 1 rider (`capacity = 2`) | 10 connections                                  | Exactly 2 reservations (`23514` on 8); accept moves `0/2`; 3rd rejected                                        |
-| **S4**   | Acceptance vs. expiration around boundary                | 100 iterations (2 connections)                  | `accepted=50, expired=50`; every accepted offer has `accepted_at < expires_at`                                 |
-| **S5**   | Cancellation vs. acceptance                              | 200 iterations (2 connections)                  | Both orderings observed (`acceptFirst=102, cancelFirst=98`); order ends `CANCELLED`, 0 leaked capacity         |
+| **S4**   | Controlled expiry-boundary acceptance vs. expiration     | 100 iterations (2 connections)                  | `accepted=50, expired=50`; every accepted offer has `accepted_at < expires_at`                                 |
+| **S5**   | Cancellation vs. acceptance                              | 200 iterations (2 connections)                  | Both orderings observed; order ends `CANCELLED`, 0 leaked capacity                                             |
 | **S6**   | Stale dispatch worker (`dispatch_round` / `version`)     | 2 connections (`recovery.test.ts`)              | Stale retry/offer blocked by guarded `dispatch_round` + `version` check                                        |
 | **S7**   | Concurrent idempotent order creation                     | 20 connections + rollback/diff cases            | Exactly 1 persisted order (`ON CONFLICT DO NOTHING`); rollback unblocks waiter                                 |
 | **S8**   | Concurrent payment events                                | 20 connections + mismatch/cancel race           | 1 `PROCESSED`, 19 duplicates; `AMOUNT_MISMATCH` (`23514`); post-cancel & race set `refund_status = REQUIRED`   |
-| **S9**   | Randomized locking & deadlock smoke                      | 200 ops (seed `20261221`, max concurrency `10`) | `stateChanges=27, noOps=149, expectedConflicts=24, deadlocks=0, lockTimeouts=0, retries=0, unexpectedErrors=0` |
+| **S9**   | Randomized locking & deadlock smoke (all 6 operations)   | 240 ops (seed `20261221`, max concurrency `10`) | `stateChanges=41, noOps=174, expectedConflicts=25, deadlocks=0, lockTimeouts=0, retries=0, unexpectedErrors=0` |
 | **S10**  | Rider lock held across expiration                        | 2 competing connections + 1 probe               | `clock_timestamp()` evaluated after acquiring Order -> Offer -> Rider locks                                    |
-| **S11**  | Cancellation vs. new offer creation                      | 100 iterations (2 connections)                  | Both orderings observed (`offerFirst=38, cancelFirst=62`); cancelled order retains 0 active offers             |
+| **S11**  | Cancellation vs. new offer creation                      | 100 iterations (2 connections)                  | Both orderings observed; cancelled order retains 0 active offers                                               |
 
-## 5. Observed Benchmark Runs (`npm run test:race`)
+## 5. Observed Benchmark Runs (`npm run test:race` & `npm run test:db`)
 
 - **Run 1 (initial S1–S11 suite)**: 10/10 passed in `87.45s` (`0` double assignments, `0` capacity violations, `0` counter mismatches, `0` deadlocks, `0` lock timeouts, `0` retries, `0` unexpected errors).
 - **Run 2 (independent re-run)**: 10/10 passed in `86.65s` (`0` double assignments, `0` capacity violations, `0` counter mismatches, `0` deadlocks, `0` lock timeouts, `0` retries, `0` unexpected errors).
 - **Run 3 (after adding S4/S5/S8/S9/S11 coverage & `I12` enhancement)**: 10/10 passed in `88.60s` (`0` double assignments, `0` capacity violations, `0` counter mismatches, `0` deadlocks, `0` lock timeouts, `0` retries, `0` unexpected errors).
+- **Run 4 (Phase 3.2 — S9 expanded to all 6 ops + D14–D24 constraint suite)**: `test:db` 7/7 passed (`5.65s`); `test:race` 10/10 passed (`90.63s`, S9 per-op state changes: `offer=8, accept=6, expire=0, cancel=16, pickup=3, deliver=8`; `0` deadlocks, `0` lock timeouts, `0` retries, `0` unexpected errors).
 
 ## 6. Counter & Invariant Verification Queries (I1–I15)
 

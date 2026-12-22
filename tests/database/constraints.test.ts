@@ -375,4 +375,184 @@ describe('PostgreSQL schema catalog and constraint verification (tomato_live_tes
 
     await assertAllInvariantsHold(client);
   });
+
+  it('enforces D14-D24 offer, assignment, delivery, cancellation, and immutability invariants', async () => {
+    const custId = await createCustomer(client);
+    const restId = await createRestaurant(client);
+    const riderId = await createRider(client, 2, 'D14-Rider');
+    const rider2Id = await createRider(client, 2, 'D14-Rider-2');
+
+    // D14: PICKED_UP without an accepted assignment -> TL005
+    await withLockedTx(client, async (tx) => {
+      const orderId = await advanceOrderToReady(tx, custId, restId);
+      await expectSqlError(tx, 'TL005', () =>
+        tx.query(`UPDATE orders SET status = 'PICKED_UP' WHERE id = $1`, [orderId]),
+      );
+    });
+
+    // D15: Offer for PLACED, CANCELLED, and DELIVERED order -> TL003
+    await withLockedTx(client, async (tx) => {
+      const placedId = await createPlacedOrder(tx, custId, restId);
+      await expectSqlError(tx, 'TL003', () => createPendingOffer(tx, placedId, riderId));
+
+      const cancelledId = await createPlacedOrder(tx, custId, restId);
+      await tx.query(
+        `UPDATE orders SET status = 'CANCELLED', cancel_reason = 'd15', cancelled_by_role = 'CUSTOMER' WHERE id = $1`,
+        [cancelledId],
+      );
+      await expectSqlError(tx, 'TL003', () => createPendingOffer(tx, cancelledId, riderId));
+
+      const deliveredOrderId = await advanceOrderToReady(tx, custId, restId);
+      const { offerId } = await createPendingOffer(tx, deliveredOrderId, riderId);
+      await tx.query(`UPDATE dispatch_offers SET status = 'ACCEPTED' WHERE id = $1`, [offerId]);
+      await tx.query(`UPDATE orders SET status = 'PICKED_UP' WHERE id = $1`, [deliveredOrderId]);
+      await tx.query(`UPDATE dispatch_offers SET status = 'COMPLETED' WHERE id = $1`, [offerId]);
+      await tx.query(`UPDATE orders SET status = 'DELIVERED' WHERE id = $1`, [deliveredOrderId]);
+      await expectSqlError(tx, 'TL003', () => createPendingOffer(tx, deliveredOrderId, riderId));
+    });
+
+    // D16: Direct insertion of an ACCEPTED offer -> TL002
+    await withLockedTx(client, async (tx) => {
+      const orderId = await advanceOrderToReady(tx, custId, restId);
+      await expectSqlError(tx, 'TL002', () =>
+        tx.query(
+          `INSERT INTO dispatch_offers (order_id, rider_id, status, dispatch_round, candidate_rank, distance_m)
+           VALUES ($1, $2, 'ACCEPTED', 0, 1, 300)`,
+          [orderId, riderId],
+        ),
+      );
+    });
+
+    // D17: Directly accept an expired offer WITHOUT expires_at predicate in SQL -> trigger rejects TL001
+    const expOrderId = await advanceOrderToReady(client, custId, restId);
+    const { offerId: expOfferId } = await createPendingOffer(client, expOrderId, riderId, {
+      ttlMs: 1_000,
+    });
+    await new Promise((r) => setTimeout(r, 1_150));
+    await withLockedTx(client, async (tx) => {
+      await expectSqlError(tx, 'TL001', () =>
+        tx.query(`UPDATE dispatch_offers SET status = 'ACCEPTED' WHERE id = $1`, [expOfferId]),
+      );
+    });
+    // Clean up expired offer legitimately
+    await client.query(`UPDATE dispatch_offers SET status = 'EXPIRED' WHERE id = $1`, [expOfferId]);
+
+    // D23: Cancel an order while a PENDING or ACCEPTED claim remains -> TL005
+    await withLockedTx(client, async (tx) => {
+      const orderPendingId = await advanceOrderToReady(tx, custId, restId);
+      const { offerId: pendingOfferId } = await createPendingOffer(tx, orderPendingId, riderId);
+      await expectSqlError(tx, 'TL005', () =>
+        tx.query(
+          `UPDATE orders SET status = 'CANCELLED', cancel_reason = 'd23', cancelled_by_role = 'ADMIN' WHERE id = $1`,
+          [orderPendingId],
+        ),
+      );
+      await tx.query(
+        `UPDATE dispatch_offers SET status = 'CANCELLED', end_reason = 'ORDER_CANCELLED' WHERE id = $1`,
+        [pendingOfferId],
+      );
+      await tx.query(
+        `UPDATE orders SET status = 'CANCELLED', cancel_reason = 'd23_cleanup', cancelled_by_role = 'ADMIN' WHERE id = $1`,
+        [orderPendingId],
+      );
+    });
+
+    // D20, D21, D22, D24: Full lifecycle + post-pickup cancel + delivery release + repeated delivery + immutable offer fields
+    await withLockedTx(client, async (tx) => {
+      const orderId = await advanceOrderToReady(tx, custId, restId);
+      const { offerId } = await createPendingOffer(tx, orderId, riderId);
+
+      // D24: Immutable dispatch offer fields -> TL006
+      await expectSqlError(tx, 'TL006', () =>
+        tx.query(`UPDATE dispatch_offers SET rider_id = $2 WHERE id = $1`, [offerId, rider2Id]),
+      );
+      await expectSqlError(tx, 'TL006', () =>
+        tx.query(
+          `UPDATE dispatch_offers SET expires_at = expires_at + interval '10 seconds' WHERE id = $1`,
+          [offerId],
+        ),
+      );
+      await expectSqlError(tx, 'TL006', () =>
+        tx.query(`UPDATE dispatch_offers SET order_id = $2 WHERE id = $1`, [offerId, expOrderId]),
+      );
+      await expectSqlError(tx, 'TL006', () =>
+        tx.query(
+          `UPDATE dispatch_offers SET offered_at = offered_at - interval '10 seconds' WHERE id = $1`,
+          [offerId],
+        ),
+      );
+      await expectSqlError(tx, 'TL006', () =>
+        tx.query(`UPDATE dispatch_offers SET ttl_ms = 60000 WHERE id = $1`, [offerId]),
+      );
+
+      await tx.query(`UPDATE dispatch_offers SET status = 'ACCEPTED' WHERE id = $1`, [offerId]);
+
+      // D23 with ACCEPTED claim still active
+      await expectSqlError(tx, 'TL005', () =>
+        tx.query(
+          `UPDATE orders SET status = 'CANCELLED', cancel_reason = 'd23', cancelled_by_role = 'ADMIN' WHERE id = $1`,
+          [orderId],
+        ),
+      );
+
+      await tx.query(`UPDATE orders SET status = 'PICKED_UP' WHERE id = $1`, [orderId]);
+
+      // D20: Cancel accepted assignment after PICKED_UP -> TL005
+      await expectSqlError(tx, 'TL005', () =>
+        tx.query(
+          `UPDATE dispatch_offers SET status = 'CANCELLED', end_reason = 'ADMIN_UNASSIGN' WHERE id = $1`,
+          [offerId],
+        ),
+      );
+
+      // D21: Before completion: reserved = 0, active_load = 1
+      const beforeDel = await tx.query<{ reserved: number; active_load: number }>(
+        `SELECT reserved, active_load FROM riders WHERE id = $1`,
+        [riderId],
+      );
+      expect(beforeDel.rows[0]).toEqual({ reserved: 0, active_load: 1 });
+
+      await tx.query(`UPDATE dispatch_offers SET status = 'COMPLETED' WHERE id = $1`, [offerId]);
+      await tx.query(`UPDATE orders SET status = 'DELIVERED' WHERE id = $1`, [orderId]);
+
+      const afterDel = await tx.query<{
+        reserved: number;
+        active_load: number;
+      }>(`SELECT reserved, active_load FROM riders WHERE id = $1`, [riderId]);
+      expect(afterDel.rows[0]).toEqual({ reserved: 0, active_load: 0 });
+
+      const firstDelTs = await tx.query<{ delivered_at: Date; ended_at: Date }>(
+        `SELECT o.delivered_at, d.ended_at FROM orders o JOIN dispatch_offers d ON d.order_id = o.id WHERE o.id = $1 AND d.id = $2`,
+        [orderId, offerId],
+      );
+
+      // D22: Repeat guarded delivery operation -> 0 rows affected, no second release, timestamps unchanged
+      const repOffer = await tx.query(
+        `UPDATE dispatch_offers SET status = 'COMPLETED' WHERE id = $1 AND status = 'ACCEPTED'`,
+        [offerId],
+      );
+      const repOrder = await tx.query(
+        `UPDATE orders SET status = 'DELIVERED' WHERE id = $1 AND status = 'PICKED_UP'`,
+        [orderId],
+      );
+      expect(repOffer.rowCount).toBe(0);
+      expect(repOrder.rowCount).toBe(0);
+
+      const afterRepRider = await tx.query<{ reserved: number; active_load: number }>(
+        `SELECT reserved, active_load FROM riders WHERE id = $1`,
+        [riderId],
+      );
+      expect(afterRepRider.rows[0]).toEqual({ reserved: 0, active_load: 0 });
+
+      const afterRepTs = await tx.query<{ delivered_at: Date; ended_at: Date }>(
+        `SELECT o.delivered_at, d.ended_at FROM orders o JOIN dispatch_offers d ON d.order_id = o.id WHERE o.id = $1 AND d.id = $2`,
+        [orderId, offerId],
+      );
+      expect(afterRepTs.rows[0]).toEqual(firstDelTs.rows[0]);
+
+      await assertAllInvariantsHold(tx);
+    });
+
+    await assertAllInvariantsHold(client);
+  });
 });

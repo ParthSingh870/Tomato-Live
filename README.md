@@ -82,15 +82,21 @@ npx prisma generate
 | `npm run test:infra`      | Run PostgreSQL, Redis, and readiness integration tests             |
 | `npm run test:db`         | Run database constraint and S6 recovery tests (`tomato_live_test`) |
 | `npm run test:race`       | Run S1–S11 PostgreSQL concurrency race suite (`tomato_live_test`)  |
+| `npm run benchmark:eval`  | Run 20-iteration evaluation actors benchmark (`tomato_live_test`)  |
 | `npm run test:coverage`   | Run unit and integration tests with V8 coverage report             |
 
 ## Current Endpoints
 
-| Method | Path      | Description                                                                             |
-| ------ | --------- | --------------------------------------------------------------------------------------- |
-| `GET`  | `/`       | Basic service metadata                                                                  |
-| `GET`  | `/health` | Liveness check (always `200` when the API process is alive)                             |
-| `GET`  | `/ready`  | Readiness check (`200` when PostgreSQL and Redis are `up`, `503` when either is `down`) |
+| Method | Path               | Description                                                                             |
+| ------ | ------------------ | --------------------------------------------------------------------------------------- |
+| `GET`  | `/`                | Basic service metadata                                                                  |
+| `GET`  | `/health`          | Liveness check (always `200` when the API process is alive)                             |
+| `GET`  | `/ready`           | Readiness check (`200` when PostgreSQL and Redis are `up`, `503` when either is `down`) |
+| `GET`  | `/docs`            | Swagger UI OpenAPI documentation                                                        |
+| `GET`  | `/openapi.json`    | OpenAPI 3.0.3 specification JSON                                                        |
+| `POST` | `/api/auth/login`  | Credentialed login (returns JWT + safe user info)                                       |
+| `GET`  | `/api/auth/me`     | Authenticated principal identity (`Bearer` JWT required)                                |
+| `POST` | `/api/eval/actors` | Bulk evaluation actor creation (enabled only when `ENABLE_EVAL_ACTORS=true`)            |
 
 ## Liveness vs. Readiness
 
@@ -115,5 +121,6 @@ Stop only the conflicting process you own or update `POSTGRES_PORT` / `REDIS_POR
 - **Phase 2B.1 — Prisma Business Schema**: **Implemented** (11 models, 9 enums)
 - **Phase 2B.2 — PostgreSQL Migrations, Constraints & Triggers**: **Implemented** (`20261221165639_init_business_schema`, `20261221165700_db_invariants`, 60 `CHECK` constraints, 4 triggers, 20 rollback-safe smoke tests; see [docs/database.md](docs/database.md))
 - **Phase 2B.3 — Concurrency & Database Invariant Verification**: **Implemented** (isolated `tomato_live_test`, catalog & constraint suite, S1–S11 concurrency race suite, 15 invariant checks; see [docs/concurrency-testing.md](docs/concurrency-testing.md))
-- **Phase 3 / M1+ — Auth, Business APIs, Dispatch, SSE, AI Support**: Planned
+- **Phase 3 — Auth, RBAC, Evaluation Actors & OpenAPI**: **Implemented** (HS256 JWT via `jose`, `scrypt` password verification, `requireAuth`/`requireRoles`/`requireSelfOrAdmin`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/eval/actors`, Swagger UI `/docs`; see [docs/authentication.md](docs/authentication.md))
+- **Phase 4+ — Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned
 - **M1–M7 — Auth, Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned

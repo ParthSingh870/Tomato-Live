@@ -2,31 +2,54 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 
-function portField(fieldName: string, defaultPort: number) {
+function intRangeField(fieldName: string, defaultValue: number, min: number, max: number) {
   return z
     .string()
     .optional()
     .transform((val, ctx) => {
       if (val === undefined) {
-        return defaultPort;
+        return defaultValue;
       }
       const trimmed = val.trim();
       if (trimmed === '' || !/^\d+$/.test(trimmed)) {
         ctx.addIssue({
           code: 'custom',
-          message: `${fieldName} must be a valid integer between 1 and 65535`,
+          message: `${fieldName} must be a valid integer between ${String(min)} and ${String(max)}`,
         });
         return z.NEVER;
       }
       const parsed = Number(trimmed);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
         ctx.addIssue({
           code: 'custom',
-          message: `${fieldName} must be between 1 and 65535`,
+          message: `${fieldName} must be between ${String(min)} and ${String(max)}`,
         });
         return z.NEVER;
       }
       return parsed;
+    });
+}
+
+function explicitBooleanField(fieldName: string, defaultValue: boolean) {
+  return z
+    .string()
+    .optional()
+    .transform((val, ctx) => {
+      if (val === undefined) {
+        return defaultValue;
+      }
+      const normalized = val.trim().toLowerCase();
+      if (normalized === 'true') {
+        return true;
+      }
+      if (normalized === 'false') {
+        return false;
+      }
+      ctx.addIssue({
+        code: 'custom',
+        message: `${fieldName} must be explicitly "true" or "false"`,
+      });
+      return z.NEVER;
     });
 }
 
@@ -52,7 +75,7 @@ function urlWithProtocols(fieldName: string, allowedProtocols: string[]) {
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: portField('PORT', 3001),
+  PORT: intRangeField('PORT', 3001, 1, 65535),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 
   POSTGRES_USER: z
@@ -68,16 +91,29 @@ const envSchema = z.object({
     .trim()
     .min(1, 'POSTGRES_DB is required'),
   POSTGRES_HOST: z.string().trim().min(1, 'POSTGRES_HOST cannot be empty').default('127.0.0.1'),
-  POSTGRES_PORT: portField('POSTGRES_PORT', 5433),
+  POSTGRES_PORT: intRangeField('POSTGRES_PORT', 5433, 1, 65535),
   DATABASE_URL: urlWithProtocols('DATABASE_URL', ['postgresql:', 'postgres:']),
 
   REDIS_HOST: z.string().trim().min(1, 'REDIS_HOST cannot be empty').default('127.0.0.1'),
-  REDIS_PORT: portField('REDIS_PORT', 6380),
+  REDIS_PORT: intRangeField('REDIS_PORT', 6380, 1, 65535),
   REDIS_PASSWORD: z
     .string({ error: 'REDIS_PASSWORD is required' })
     .trim()
     .min(1, 'REDIS_PASSWORD is required'),
   REDIS_URL: urlWithProtocols('REDIS_URL', ['redis:', 'rediss:']),
+
+  JWT_SECRET: z
+    .string({ error: 'JWT_SECRET is required' })
+    .trim()
+    .min(32, 'JWT_SECRET must be at least 32 characters'),
+  JWT_ISSUER: z.string().trim().min(1, 'JWT_ISSUER cannot be empty').default('tomato-live'),
+  JWT_AUDIENCE: z.string().trim().min(1, 'JWT_AUDIENCE cannot be empty').default('tomato-live-api'),
+  JWT_EXPIRES_IN_SECONDS: intRangeField('JWT_EXPIRES_IN_SECONDS', 43_200, 60, 604_800),
+  ENABLE_EVAL_ACTORS: explicitBooleanField('ENABLE_EVAL_ACTORS', false),
+
+  EVAL_MAX_RIDERS: intRangeField('EVAL_MAX_RIDERS', 500, 1, 5000),
+  EVAL_MAX_RESTAURANTS: intRangeField('EVAL_MAX_RESTAURANTS', 100, 1, 1000),
+  EVAL_MAX_CUSTOMERS: intRangeField('EVAL_MAX_CUSTOMERS', 1000, 1, 10000),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -98,6 +134,14 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
     REDIS_PORT: rawEnv['REDIS_PORT'],
     REDIS_PASSWORD: rawEnv['REDIS_PASSWORD'],
     REDIS_URL: rawEnv['REDIS_URL'],
+    JWT_SECRET: rawEnv['JWT_SECRET'],
+    JWT_ISSUER: rawEnv['JWT_ISSUER'],
+    JWT_AUDIENCE: rawEnv['JWT_AUDIENCE'],
+    JWT_EXPIRES_IN_SECONDS: rawEnv['JWT_EXPIRES_IN_SECONDS'],
+    ENABLE_EVAL_ACTORS: rawEnv['ENABLE_EVAL_ACTORS'],
+    EVAL_MAX_RIDERS: rawEnv['EVAL_MAX_RIDERS'],
+    EVAL_MAX_RESTAURANTS: rawEnv['EVAL_MAX_RESTAURANTS'],
+    EVAL_MAX_CUSTOMERS: rawEnv['EVAL_MAX_CUSTOMERS'],
   });
 
   if (!result.success) {

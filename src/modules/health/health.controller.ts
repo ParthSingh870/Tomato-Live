@@ -9,7 +9,7 @@ export function getServiceInfo(_req: Request, res: Response): void {
     version: '0.1.0',
     status: 'running',
     environment: env.NODE_ENV,
-    docs: null,
+    docs: '/docs',
   };
 
   res.status(200).json(payload);

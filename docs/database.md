@@ -58,4 +58,5 @@ npx prisma generate
 
 ## 6. Remaining Limitations (Phase 2B.2)
 
-- Full multi-connection concurrency tests (S1–S9) and application-level dispatch/payment services are not yet implemented (planned for Phase 2B.3 and M1–M7).
+- Automated database constraint tests (`tests/database/constraints.test.ts`, including D14–D24 offer/assignment/delivery/cancellation/immutability checks) and concurrency tests (`tests/database/concurrency.test.ts`, S1–S11) verify schema, trigger, and row-locking invariants against `tomato_live_test`.
+- Application-level responsibilities (enforcing `Order -> PaymentEvent -> DispatchOffer -> Rider` lock order, idempotent HTTP/webhook handlers, and `dispatch_round` / `version` guards) remain in the future Phase 4–6 service implementations.

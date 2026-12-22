@@ -1,6 +1,7 @@
 import { Client, Pool } from 'pg';
 
 const EXPECTED_TEST_DB = 'tomato_live_test';
+const EXPECTED_TEST_PORT = '5433';
 const BUSINESS_TABLES = [
   'support_logs',
   'order_events',
@@ -45,7 +46,44 @@ export function getVerifiedTestDatabaseUrl(): string {
     throw new Error(`Refusing non-local host "${parsed.hostname}" for isolated database tests.`);
   }
 
+  const port = parsed.port || '5432';
+  if (port !== EXPECTED_TEST_PORT) {
+    throw new Error(
+      `Refusing PostgreSQL port "${port}" for isolated database tests. Expected "${EXPECTED_TEST_PORT}".`,
+    );
+  }
+
+  const pgHost = process.env['PGHOST'];
+  if (pgHost && pgHost !== '127.0.0.1' && pgHost !== 'localhost') {
+    throw new Error(`Refusing PGHOST override "${pgHost}" for isolated database tests.`);
+  }
+  const pgPort = process.env['PGPORT'];
+  if (pgPort && pgPort !== EXPECTED_TEST_PORT) {
+    throw new Error(`Refusing PGPORT override "${pgPort}" for isolated database tests.`);
+  }
+  const pgDatabase = process.env['PGDATABASE'];
+  if (pgDatabase && pgDatabase !== EXPECTED_TEST_DB) {
+    throw new Error(`Refusing PGDATABASE override "${pgDatabase}" for isolated database tests.`);
+  }
+
   return urlStr;
+}
+
+export async function verifyPrismaAndPgUseSameTestDb(
+  prisma: { $queryRaw: <T>(query: TemplateStringsArray) => Promise<T> },
+  pgClient: Client,
+): Promise<void> {
+  const [pgRes, prismaRes] = await Promise.all([
+    pgClient.query<{ db: string }>('SELECT current_database() AS db'),
+    prisma.$queryRaw<Array<{ db: string }>>`SELECT current_database() AS db`,
+  ]);
+  const pgDb = pgRes.rows[0]?.db;
+  const prismaDb = prismaRes[0]?.db;
+  if (pgDb !== EXPECTED_TEST_DB || prismaDb !== EXPECTED_TEST_DB) {
+    throw new Error(
+      `Database isolation mismatch: pg="${pgDb ?? 'unknown'}", prisma="${prismaDb ?? 'unknown'}", expected="${EXPECTED_TEST_DB}".`,
+    );
+  }
 }
 
 export async function verifyConnectedToTestDb(client: Client): Promise<{

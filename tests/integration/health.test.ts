@@ -16,7 +16,7 @@ describe('Tomato Live API foundation', () => {
       service: 'tomato-live-api',
       version: '0.1.0',
       status: 'running',
-      docs: null,
+      docs: '/docs',
     });
   });
 
@@ -143,30 +143,47 @@ describe('Tomato Live API foundation', () => {
       .get('/health')
       .set('Authorization', 'Bearer super-secret-jwt-token')
       .set('Cookie', 'session=super-secret-cookie')
-      .set('x-api-key', 'super-secret-api-key');
+      .set('x-api-key', 'super-secret-api-key')
+      .set('x-signature', 'sig-secret-123');
 
-    testLogger.info({ password: 'my-secret-password', token: 'raw-token' }, 'Manual test log');
+    testLogger.info(
+      {
+        password: 'my-secret-password',
+        passwordHash: 'scrypt$salt$secret',
+        token: 'raw-token',
+        jwtSecret: 'jwt-secret-val',
+        signingSecret: 'webhook-signing-secret',
+        databaseUrl: 'postgresql://user:dbpass@127.0.0.1:5433/tomato_live',
+        connectionString: 'redis://:redispass@127.0.0.1:6380',
+      },
+      'Manual test log',
+    );
 
     const combinedLogs = logChunks.join('\n');
     expect(combinedLogs).toContain('[REDACTED]');
     expect(combinedLogs).not.toContain('super-secret-jwt-token');
     expect(combinedLogs).not.toContain('super-secret-cookie');
     expect(combinedLogs).not.toContain('super-secret-api-key');
+    expect(combinedLogs).not.toContain('sig-secret-123');
     expect(combinedLogs).not.toContain('my-secret-password');
+    expect(combinedLogs).not.toContain('scrypt$salt$secret');
     expect(combinedLogs).not.toContain('raw-token');
+    expect(combinedLogs).not.toContain('jwt-secret-val');
+    expect(combinedLogs).not.toContain('webhook-signing-secret');
+    expect(combinedLogs).not.toContain('dbpass');
+    expect(combinedLogs).not.toContain('redispass');
   });
 
-  it('preserves exact raw request bytes for POST /api/payments/webhook while parsing regular JSON routes', async () => {
+  it('preserves exact raw request bytes for POST /api/payments/webhook across Content-Types and enforces 64kb limit', async () => {
     const rawWebhookPayload = '{\n  "event":  "payment.captured" ,\n  "amount": 49900\n}';
-    let receivedRawBody: string | null = null;
-    let receivedIsBuffer = false;
+    const receivedBodies: string[] = [];
     let regularJsonBody: unknown = null;
 
     const appWithTestRoutes = createApp({
       registerTestRoutes: (instance) => {
         instance.post('/api/payments/webhook', (req, res) => {
-          receivedIsBuffer = Buffer.isBuffer(req.body);
-          receivedRawBody = receivedIsBuffer ? (req.body as Buffer).toString('utf8') : null;
+          expect(Buffer.isBuffer(req.body)).toBe(true);
+          receivedBodies.push((req.body as Buffer).toString('utf8'));
           res.status(200).json({ received: true });
         });
         instance.post('/test-regular-json', (req, res) => {
@@ -176,14 +193,34 @@ describe('Tomato Live API foundation', () => {
       },
     });
 
-    const webhookRes = await request(appWithTestRoutes)
+    const resJson = await request(appWithTestRoutes)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
       .send(rawWebhookPayload);
+    expect(resJson.status).toBe(200);
 
-    expect(webhookRes.status).toBe(200);
-    expect(receivedIsBuffer).toBe(true);
-    expect(receivedRawBody).toBe(rawWebhookPayload);
+    const resCharset = await request(appWithTestRoutes)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json; charset=utf-8')
+      .send(rawWebhookPayload);
+    expect(resCharset.status).toBe(200);
+
+    // Missing Content-Type: use Buffer so superagent does not auto-set application/x-www-form-urlencoded
+    const resNoCt = await request(appWithTestRoutes)
+      .post('/api/payments/webhook')
+      .unset('Content-Type')
+      .send(Buffer.from(rawWebhookPayload, 'utf8'));
+    expect(resNoCt.status).toBe(200);
+
+    expect(receivedBodies).toEqual([rawWebhookPayload, rawWebhookPayload, rawWebhookPayload]);
+
+    // Oversized > 64kb webhook body returns 413
+    const oversizedRes = await request(appWithTestRoutes)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .send(Buffer.alloc(65 * 1024, 'a'));
+    expect(oversizedRes.status).toBe(413);
+    expect((oversizedRes.body as ErrorResponseBody).error.code).toBe('PAYLOAD_TOO_LARGE');
 
     const regularRes = await request(appWithTestRoutes)
       .post('/test-regular-json')

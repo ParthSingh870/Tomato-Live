@@ -1,0 +1,293 @@
+import { z } from 'zod';
+import {
+  authUserResponseSchema,
+  loginBodySchema,
+  loginResponseSchema,
+} from '../../modules/auth/auth.schemas.js';
+import {
+  evalActorsBodySchema,
+  evalActorsResponseSchema,
+} from '../../modules/evaluation/evaluation.schemas.js';
+
+function zodToOpenApiSchema(
+  schema: z.ZodType,
+  io: 'input' | 'output' = 'output',
+): Record<string, unknown> {
+  const jsonSchema = z.toJSONSchema(schema, {
+    target: 'openapi-3.0',
+    io,
+  }) as Record<string, unknown>;
+  delete jsonSchema['$schema'];
+  return jsonSchema;
+}
+
+const errorResponseSchema = {
+  type: 'object',
+  required: ['error'],
+  properties: {
+    error: {
+      type: 'object',
+      required: ['code', 'message', 'request_id'],
+      properties: {
+        code: { type: 'string', example: 'UNAUTHORIZED' },
+        message: { type: 'string', example: 'Authentication required' },
+        request_id: { type: 'string', format: 'uuid' },
+        details: {},
+      },
+    },
+  },
+};
+
+export function buildOpenApiDocument(): Record<string, unknown> {
+  return {
+    openapi: '3.0.3',
+    info: {
+      title: 'Tomato Live API',
+      version: '0.1.0',
+      description:
+        'Competition-grade food delivery backend for AccioJob India AI Open 2026 Round 2. Documents implemented endpoints only.',
+    },
+    servers: [{ url: '/', description: 'Current API host' }],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description: 'HS256 JWT obtained from POST /api/auth/login or POST /api/eval/actors.',
+        },
+      },
+      schemas: {
+        ErrorResponse: errorResponseSchema,
+        LoginRequest: zodToOpenApiSchema(loginBodySchema, 'input'),
+        LoginResponse: zodToOpenApiSchema(loginResponseSchema, 'output'),
+        AuthUser: zodToOpenApiSchema(authUserResponseSchema, 'output'),
+        EvalActorsRequest: {
+          ...zodToOpenApiSchema(evalActorsBodySchema, 'input'),
+          description:
+            'Harmless unknown metadata is stripped. Explicitly protected identity/privilege fields (admins, admin, isAdmin, role, roles, passwordHash, isEval, permissions) are rejected with 400 VALIDATION_ERROR.',
+        },
+        EvalActorsResponse: zodToOpenApiSchema(evalActorsResponseSchema, 'output'),
+      },
+      responses: {
+        UnauthorizedError: {
+          description: 'Authentication missing or invalid',
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/ErrorResponse' },
+              example: {
+                error: {
+                  code: 'UNAUTHORIZED',
+                  message: 'Authentication required',
+                  request_id: '00000000-0000-4000-8000-000000000000',
+                },
+              },
+            },
+          },
+        },
+        ForbiddenError: {
+          description: 'Authenticated but insufficient permission',
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/ErrorResponse' },
+              example: {
+                error: {
+                  code: 'FORBIDDEN',
+                  message: 'Insufficient permissions',
+                  request_id: '00000000-0000-4000-8000-000000000000',
+                },
+              },
+            },
+          },
+        },
+        ValidationError: {
+          description: 'Request payload validation failed',
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/ErrorResponse' },
+              example: {
+                error: {
+                  code: 'VALIDATION_ERROR',
+                  message: 'Invalid request body',
+                  request_id: '00000000-0000-4000-8000-000000000000',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    paths: {
+      '/': {
+        get: {
+          tags: ['System'],
+          summary: 'Service metadata',
+          responses: {
+            '200': {
+              description: 'Basic service information',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      service: { type: 'string', example: 'tomato-live-api' },
+                      version: { type: 'string', example: '0.1.0' },
+                      status: { type: 'string', example: 'running' },
+                      environment: { type: 'string', example: 'development' },
+                      docs: { type: 'string', example: '/docs' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/health': {
+        get: {
+          tags: ['System'],
+          summary: 'Liveness probe',
+          responses: {
+            '200': {
+              description: 'API process is alive',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      status: { type: 'string', example: 'ok' },
+                      service: { type: 'string', example: 'tomato-live-api' },
+                      timestamp: { type: 'string', format: 'date-time' },
+                      uptime: { type: 'integer', example: 10 },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/ready': {
+        get: {
+          tags: ['System'],
+          summary: 'Dependency readiness probe',
+          responses: {
+            '200': {
+              description: 'PostgreSQL and Redis are reachable',
+            },
+            '503': {
+              description: 'One or more dependencies are unavailable',
+            },
+          },
+        },
+      },
+      '/api/auth/login': {
+        post: {
+          tags: ['Auth'],
+          summary: 'Authenticate credentialed account',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/LoginRequest' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Authenticated successfully',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/LoginResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+          },
+        },
+      },
+      '/api/auth/me': {
+        get: {
+          tags: ['Auth'],
+          summary: 'Get authenticated principal identity',
+          security: [{ bearerAuth: [] }],
+          responses: {
+            '200': {
+              description: 'Current authenticated user identity',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/AuthUser' },
+                },
+              },
+            },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+          },
+        },
+      },
+      '/api/eval/actors': {
+        post: {
+          tags: ['Evaluation'],
+          summary: 'Bulk create evaluation actors and issue JWTs',
+          description:
+            'Enabled only when ENABLE_EVAL_ACTORS=true; returns 404 when disabled. Does not require pre-existing authentication when enabled. Each created restaurant receives 3 default menu items. Compatibility extension: rider_capacity defaults to 2 when omitted, and harmless unknown metadata is stripped while protected identity/role fields are rejected.',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EvalActorsRequest' },
+                example: {
+                  riders: 100,
+                  restaurants: 10,
+                  customers: 300,
+                  near: { lat: 25.61, lng: 85.12 },
+                  rider_capacity: 2,
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'Evaluation actors created and tokens issued',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/EvalActorsResponse' },
+                  example: {
+                    riders: [
+                      {
+                        id: '11111111-1111-4111-8111-111111111111',
+                        token: '<jwt-token-placeholder>',
+                        capacity: 2,
+                      },
+                    ],
+                    restaurants: [
+                      {
+                        id: '22222222-2222-4222-8222-222222222222',
+                        token: '<jwt-token-placeholder>',
+                      },
+                    ],
+                    customers: [
+                      {
+                        id: '33333333-3333-4333-8333-333333333333',
+                        token: '<jwt-token-placeholder>',
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '404': {
+              description: 'Returned when ENABLE_EVAL_ACTORS=false',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+}

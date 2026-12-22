@@ -675,23 +675,48 @@ describe('PostgreSQL concurrency and race-condition suite (S1-S11, tomato_live_t
     }
   });
 
-  it('S9: Randomized locking and deadlock test (200 controlled interleavings)', async () => {
+  it('S9: Randomized locking and deadlock test (240 controlled interleavings across all 6 ops)', async () => {
     const custId = await createCustomer(setupClient);
     const restId = await createRestaurant(setupClient);
     const riders = await Promise.all([
-      createRider(setupClient, 2, 'RandRider-1'),
-      createRider(setupClient, 2, 'RandRider-2'),
-      createRider(setupClient, 2, 'RandRider-3'),
-      createRider(setupClient, 2, 'RandRider-4'),
+      createRider(setupClient, 3, 'RandRider-1'),
+      createRider(setupClient, 3, 'RandRider-2'),
+      createRider(setupClient, 3, 'RandRider-3'),
+      createRider(setupClient, 3, 'RandRider-4'),
     ]);
     const orders = await Promise.all(
-      Array.from({ length: 20 }, () => advanceOrderToReady(setupClient, custId, restId)),
+      Array.from({ length: 30 }, () => advanceOrderToReady(setupClient, custId, restId)),
     );
+
+    // Pre-advance 6 orders to PICKED_UP so deliver/pickup ops have immediate eligible targets
+    for (let i = 0; i < 6; i++) {
+      const ordId = must(orders[i]);
+      const rId = must(riders[i % riders.length]);
+      const { offerId } = await createPendingOffer(setupClient, ordId, rId);
+      await setupClient.query(`UPDATE dispatch_offers SET status = 'ACCEPTED' WHERE id = $1`, [
+        offerId,
+      ]);
+      await setupClient.query(`UPDATE orders SET status = 'PICKED_UP' WHERE id = $1`, [ordId]);
+    }
 
     const seed = 20261221;
     const maxConcurrency = 10;
     const rng = createSeededRng(seed);
     const stats: RetryStats = { attempts: 0, deadlocks: 0, lockTimeouts: 0 };
+    const opNames = ['offer', 'accept', 'expire', 'cancel', 'pickup', 'deliver'] as const;
+    type OpName = (typeof opNames)[number];
+    const perOp: Record<
+      OpName,
+      { attempts: number; stateChanges: number; expectedConflicts: number; noOps: number }
+    > = {
+      offer: { attempts: 0, stateChanges: 0, expectedConflicts: 0, noOps: 0 },
+      accept: { attempts: 0, stateChanges: 0, expectedConflicts: 0, noOps: 0 },
+      expire: { attempts: 0, stateChanges: 0, expectedConflicts: 0, noOps: 0 },
+      cancel: { attempts: 0, stateChanges: 0, expectedConflicts: 0, noOps: 0 },
+      pickup: { attempts: 0, stateChanges: 0, expectedConflicts: 0, noOps: 0 },
+      deliver: { attempts: 0, stateChanges: 0, expectedConflicts: 0, noOps: 0 },
+    };
+
     let totalOps = 0;
     let stateChanges = 0;
     let noOps = 0;
@@ -708,11 +733,13 @@ describe('PostgreSQL concurrency and race-condition suite (S1-S11, tomato_live_t
       'TL005',
     ]);
 
-    const workers = Array.from({ length: 200 }, (_, i) => async () => {
+    const workers = Array.from({ length: 240 }, (_, i) => async () => {
       totalOps += 1;
       const orderId = must(orders[Math.floor(rng() * orders.length)]);
       const riderId = must(riders[Math.floor(rng() * riders.length)]);
       const opType = i % 6; // 0: offer, 1: accept, 2: expire, 3: cancel, 4: pickup, 5: deliver
+      const opName = must(opNames[opType]);
+      perOp[opName].attempts += 1;
 
       const client = await pool.connect();
       try {
@@ -795,13 +822,16 @@ describe('PostgreSQL concurrency and race-condition suite (S1-S11, tomato_live_t
 
         if (changed) {
           stateChanges += 1;
+          perOp[opName].stateChanges += 1;
         } else {
           noOps += 1;
+          perOp[opName].noOps += 1;
         }
       } catch (err) {
         const code = (err as { code?: string }).code ?? 'UNKNOWN';
         if (EXPECTED_CONFLICT_CODES.has(code)) {
           expectedConflicts += 1;
+          perOp[opName].expectedConflicts += 1;
         } else {
           unexpectedErrors += 1;
         }
@@ -819,10 +849,13 @@ describe('PostgreSQL concurrency and race-condition suite (S1-S11, tomato_live_t
     console.log(
       `S9 summary: seed=${String(seed)}, maxConcurrency=${String(maxConcurrency)}, totalOps=${String(totalOps)}, stateChanges=${String(stateChanges)}, noOps=${String(noOps)}, expectedConflicts=${String(expectedConflicts)}, deadlocks=${String(stats.deadlocks)}, lockTimeouts=${String(stats.lockTimeouts)}, retries=${String(retries)}, unexpectedErrors=${String(unexpectedErrors)}`,
     );
+    console.log(`S9 per-op distribution: ${JSON.stringify(perOp)}`);
 
-    expect(totalOps).toBe(200);
+    expect(totalOps).toBe(240);
     expect(stateChanges).toBeGreaterThan(20);
-    expect(stateChanges + noOps + expectedConflicts).toBe(200);
+    expect(perOp.offer.stateChanges).toBeGreaterThan(0);
+    expect(perOp.deliver.stateChanges).toBeGreaterThan(0);
+    expect(stateChanges + noOps + expectedConflicts).toBe(240);
     expect(unexpectedErrors).toBe(0);
     expect(stats.deadlocks).toBe(0);
     await assertAllInvariantsHold(setupClient);

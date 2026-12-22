@@ -131,3 +131,43 @@
 
 - **Decision**: Keep `npm test` for fast unit/integration tests, `npm run test:db` for constraints and S6 stale-worker recovery, and `npm run test:race` for the S1–S11 multi-connection race suite (`fileParallelism: false`).
 - **Reason**: Avoids redundant execution of expensive multi-iteration race tests during routine test runs and prevents cross-file `TRUNCATE` interference.
+
+---
+
+## Phase 3: JWT Authentication, RBAC, Evaluation Actors & OpenAPI
+
+### 23. `jose` HS256 JWT + Authoritative DB Role Check
+
+- **Decision**: Use `jose` (`HS256`, `iss`, `aud`, `jti`, 12h default expiry) and verify user existence + role consistency in PostgreSQL inside `requireAuth`.
+- **Reason**: `jose` is standards-compliant and NodeNext ESM native; checking `users` in PostgreSQL ensures deleted or role-mismatched tokens fail closed (`401`).
+
+### 24. Native Node.js `scrypt` for Credentialed Accounts
+
+- **Decision**: Use Node.js built-in `scrypt` with 16-byte random salts and `timingSafeEqual` in `password.service.ts`.
+- **Reason**: Avoids native C++ addon build issues on Windows while providing memory-hard password hashing for demo/admin accounts.
+
+### 25. Atomic `createMany` Bulk Insert + Post-Commit JWT Signing
+
+- **Decision**: Insert `users` and role profiles (`riders`, `restaurants`, `customers`) via `createMany` inside a single `prisma.$transaction`, then sign JWTs in parallel after commit.
+- **Reason**: Avoids N+1 queries and avoids holding database locks during token signing (`100/10/300` evaluation request completes in ~251 ms).
+
+### 26. Zod v4 `z.toJSONSchema()` + Route-Scoped Swagger UI CSP
+
+- **Decision**: Generate OpenAPI 3.0.3 schemas directly from Zod v4 schemas and relax Helmet CSP only on `/docs`.
+- **Reason**: Keeps validation and API documentation in sync without third-party Zod v3 adapters or weakening global security headers.
+
+### 27. Phase 3.1 Review Hardening (Pre-Tx JWT Signing, Menu Seeding, 2D Geo, Raw Webhook Body)
+
+- **Decision**: Sign evaluation JWTs in memory _before_ opening `prisma.$transaction`, seed 3 `MenuItem` rows per restaurant atomically, use 2D disk sampling (`r = R * sqrt(u1)`) with Restaurant #1 at `near`, capture raw webhook bytes on `POST /api/payments/webhook` regardless of `Content-Type`, and fail closed on `TEST_DATABASE_URL`.
+- **Reason**: Prevents holding DB transactions open during JWT signing, prepares Phase 4 menu discovery, avoids 41-point coordinate periodicity, ensures signature verification works even if `Content-Type` is omitted, and eliminates any risk of tests falling back to `tomato_live`.
+
+### 28. Phase 3.2 OpenAPI Input Semantics & Benchmark DB Isolation
+
+- **Decision**: Generate OpenAPI request schemas using `z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input' })` while keeping output semantics for responses, and route `scripts/benchmark-eval-actors.ts` through the shared `getVerifiedTestDatabaseUrl()`, `openTestClient()`, `verifyPrismaAndPgUseSameTestDb()`, and `truncateTestTables()` helpers.
+- **Reason**: Ensures OpenAPI accurately reflects optional defaulted fields (`rider_capacity`) and harmless metadata stripping, and enforces identical host/port/database/env-override fail-closed guarantees across both tests and benchmarks.
+
+### 29. Narrow `prisma` -> `mysql2@3.25.0` Override (`GHSA-f763-mv98-7rv9`)
+
+- **Decision**: Add a narrowly scoped npm override `"prisma": { "mysql2": "3.25.0" }` in `package.json`, preserving `"@prisma/config": { "effect": "3.22.1" }`.
+- **Reason**: `prisma@7.10.1` pins `mysql2@"3.24.4"` (and `@prisma/client@7.10.1` declares `peerOptional prisma@"*"`), causing `GHSA-f763-mv98-7rv9` to appear in both `npm audit` and `npm audit --omit=dev`. Even though Tomato Live uses PostgreSQL via `@prisma/adapter-pg` rather than MySQL, overriding `mysql2` to `3.25.0` resolves the advisory without downgrading Prisma to 6.x.
+- **Removal Condition**: Remove this override once a stable Prisma 7.x release updates its `mysql2` dependency to `>=3.25.0`.

@@ -3,10 +3,15 @@ import helmet from 'helmet';
 import type { Logger } from 'pino';
 import { env } from './config/env.js';
 import { logger as defaultLogger } from './config/logger.js';
+import { createOpenApiRouter } from './infrastructure/openapi/openapi.routes.js';
+import type { AuthenticateOptions } from './middleware/authenticate.js';
 import { createErrorHandler } from './middleware/error-handler.js';
 import { notFoundMiddleware } from './middleware/not-found.js';
 import { requestIdMiddleware } from './middleware/request-id.js';
 import { createRequestLogger } from './middleware/request-logger.js';
+import { createAuthRouter } from './modules/auth/auth.routes.js';
+import type { EvaluationControllerOptions } from './modules/evaluation/evaluation.controller.js';
+import { createEvaluationRouter } from './modules/evaluation/evaluation.routes.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
 import type { ReadinessDependencies } from './modules/health/readiness.service.js';
 
@@ -15,6 +20,8 @@ export interface CreateAppOptions {
   isProduction?: boolean;
   jsonLimit?: string;
   readinessDependencies?: ReadinessDependencies;
+  authOptions?: AuthenticateOptions;
+  evalOptions?: EvaluationControllerOptions;
   registerTestRoutes?: (app: Express) => void;
 }
 
@@ -31,12 +38,16 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use(helmet());
 
   // Route-specific raw body parser for future signed payment webhooks,
-  // mounted before the global JSON parser so unrelated routes do not retain raw bodies.
-  app.post('/api/payments/webhook', express.raw({ type: 'application/json', limit: '64kb' }));
+  // mounted before the global JSON parser so unrelated routes do not retain raw bodies
+  // and exact request bytes are preserved regardless of Content-Type.
+  app.post('/api/payments/webhook', express.raw({ type: () => true, limit: '64kb' }));
 
   app.use(express.json({ limit: jsonLimit }));
 
   app.use('/', createHealthRouter(options.readinessDependencies));
+  app.use('/', createOpenApiRouter());
+  app.use('/api/auth', createAuthRouter(options.authOptions));
+  app.use('/api/eval', createEvaluationRouter(options.evalOptions));
 
   if (options.registerTestRoutes) {
     options.registerTestRoutes(app);
