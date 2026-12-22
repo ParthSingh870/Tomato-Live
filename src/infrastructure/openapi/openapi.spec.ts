@@ -9,10 +9,14 @@ import {
   evalActorsResponseSchema,
 } from '../../modules/evaluation/evaluation.schemas.js';
 import {
-  createOrderBodySchema,
   orderResponseSchema,
   updateOrderStatusBodySchema,
 } from '../../modules/orders/order.schemas.js';
+import { createOrderCompatBodySchema } from '../../modules/orders/order-input.js';
+import {
+  paymentWebhookBodySchema,
+  paymentWebhookResponseSchema,
+} from '../../modules/payments/payment.schemas.js';
 import { restaurantMenuResponseSchema } from '../../modules/restaurants/restaurant.schemas.js';
 
 function zodToOpenApiSchema(
@@ -75,9 +79,15 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         },
         EvalActorsResponse: zodToOpenApiSchema(evalActorsResponseSchema, 'output'),
         RestaurantMenuResponse: zodToOpenApiSchema(restaurantMenuResponseSchema, 'output'),
-        CreateOrderRequest: zodToOpenApiSchema(createOrderBodySchema, 'input'),
+        CreateOrderRequest: {
+          ...zodToOpenApiSchema(createOrderCompatBodySchema, 'input'),
+          description:
+            'Canonical fields: restaurant_id, items[{ menu_item_id, quantity }], delivery_location. Compatibility aliases: restaurantId, menuItemId/item_id/id, name (case-insensitive within restaurant), qty (defaults to 1), deliveryLocation/dropoff/drop_location/delivery. Server-side DB pricing is always authoritative; optional client price/total fields are ignored for pricing and protected status/identity fields are rejected.',
+        },
         UpdateOrderStatusRequest: zodToOpenApiSchema(updateOrderStatusBodySchema, 'input'),
         OrderResponse: zodToOpenApiSchema(orderResponseSchema, 'output'),
+        PaymentWebhookRequest: zodToOpenApiSchema(paymentWebhookBodySchema, 'input'),
+        PaymentWebhookResponse: zodToOpenApiSchema(paymentWebhookResponseSchema, 'output'),
       },
       responses: {
         UnauthorizedError: {
@@ -475,6 +485,94 @@ export function buildOpenApiDocument(): Record<string, unknown> {
             },
             '409': {
               description: 'Illegal transition, payment required, or assignment required',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/payments/webhook': {
+        post: {
+          tags: ['Payments'],
+          summary: 'Process signed payment webhook idempotently (HMAC-SHA256)',
+          description:
+            'Authenticated via X-Signature (t=<unix_seconds>,v1=<hex_hmac_sha256> over "<timestamp>.<exact_raw_body>") rather than JWT bearer tokens. Supports numeric or decimal-string amount interpreted by PAYMENT_AMOUNT_UNIT (default RUPEES). Duplicate authenticated events return 409.',
+          parameters: [
+            {
+              name: 'X-Signature',
+              in: 'header',
+              required: true,
+              description: 't=<unix seconds>,v1=<64-char hex HMAC-SHA256>',
+              schema: {
+                type: 'string',
+                example:
+                  't=1700000000,v1=0000000000000000000000000000000000000000000000000000000000000000',
+              },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/PaymentWebhookRequest' },
+                example: {
+                  id: 'evt_payment_001',
+                  type: 'payment.succeeded',
+                  data: {
+                    order_id: '11111111-1111-4111-8111-111111111111',
+                    amount: 530,
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Payment processed',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/PaymentWebhookResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': {
+              description: 'Invalid signature or expired timestamp',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '404': {
+              description: 'Target order not found',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '409': {
+              description: 'Duplicate event, event ID conflict, amount mismatch, or already paid',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '413': {
+              description: 'Webhook body exceeds 64 KB limit',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '415': {
+              description: 'Unsupported Content-Encoding on webhook body',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/ErrorResponse' },

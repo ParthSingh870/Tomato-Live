@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { Writable } from 'node:stream';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -176,16 +177,22 @@ describe('Tomato Live API foundation', () => {
 
   it('preserves exact raw request bytes for POST /api/payments/webhook across Content-Types and enforces 64kb limit', async () => {
     const rawWebhookPayload = '{\n  "event":  "payment.captured" ,\n  "amount": 49900\n}';
-    const receivedBodies: string[] = [];
+    const secret = 'health_raw_body_test_secret';
+    const ts = Math.floor(Date.now() / 1000);
+    const mac = createHmac('sha256', secret)
+      .update(
+        Buffer.concat([
+          Buffer.from(`${String(ts)}.`, 'utf8'),
+          Buffer.from(rawWebhookPayload, 'utf8'),
+        ]),
+      )
+      .digest('hex');
+    const sig = `t=${String(ts)},v1=${mac}`;
     let regularJsonBody: unknown = null;
 
     const appWithTestRoutes = createApp({
+      paymentOptions: { webhookSecret: secret },
       registerTestRoutes: (instance) => {
-        instance.post('/api/payments/webhook', (req, res) => {
-          expect(Buffer.isBuffer(req.body)).toBe(true);
-          receivedBodies.push((req.body as Buffer).toString('utf8'));
-          res.status(200).json({ received: true });
-        });
         instance.post('/test-regular-json', (req, res) => {
           regularJsonBody = req.body;
           res.status(200).json({ ok: true });
@@ -193,31 +200,38 @@ describe('Tomato Live API foundation', () => {
       },
     });
 
+    // Signature passes (proving exact raw bytes with whitespace/newlines were preserved)
+    // and reaches Zod schema validation (400 VALIDATION_ERROR) instead of 401 INVALID_SIGNATURE.
     const resJson = await request(appWithTestRoutes)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
+      .set('X-Signature', sig)
       .send(rawWebhookPayload);
-    expect(resJson.status).toBe(200);
+    expect(resJson.status).toBe(400);
+    expect((resJson.body as ErrorResponseBody).error.code).toBe('VALIDATION_ERROR');
 
     const resCharset = await request(appWithTestRoutes)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json; charset=utf-8')
+      .set('X-Signature', sig)
       .send(rawWebhookPayload);
-    expect(resCharset.status).toBe(200);
+    expect(resCharset.status).toBe(400);
+    expect((resCharset.body as ErrorResponseBody).error.code).toBe('VALIDATION_ERROR');
 
     // Missing Content-Type: use Buffer so superagent does not auto-set application/x-www-form-urlencoded
     const resNoCt = await request(appWithTestRoutes)
       .post('/api/payments/webhook')
       .unset('Content-Type')
+      .set('X-Signature', sig)
       .send(Buffer.from(rawWebhookPayload, 'utf8'));
-    expect(resNoCt.status).toBe(200);
-
-    expect(receivedBodies).toEqual([rawWebhookPayload, rawWebhookPayload, rawWebhookPayload]);
+    expect(resNoCt.status).toBe(400);
+    expect((resNoCt.body as ErrorResponseBody).error.code).toBe('VALIDATION_ERROR');
 
     // Oversized > 64kb webhook body returns 413
     const oversizedRes = await request(appWithTestRoutes)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
+      .set('X-Signature', sig)
       .send(Buffer.alloc(65 * 1024, 'a'));
     expect(oversizedRes.status).toBe(413);
     expect((oversizedRes.body as ErrorResponseBody).error.code).toBe('PAYLOAD_TOO_LARGE');
@@ -229,12 +243,13 @@ describe('Tomato Live API foundation', () => {
     expect(regularRes.status).toBe(200);
     expect(regularJsonBody).toEqual({ orderId: 'ord_123', amount: 49900 });
 
+    // Unsigned request to mounted webhook returns 401 INVALID_SIGNATURE
     const defaultApp = createApp();
-    const unmountedRes = await request(defaultApp)
+    const unsignedRes = await request(defaultApp)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
       .send(rawWebhookPayload);
-    expect(unmountedRes.status).toBe(404);
+    expect(unsignedRes.status).toBe(401);
   });
 
   it('emits exactly one service key per JSON log entry for worker logger and preserves redaction', () => {

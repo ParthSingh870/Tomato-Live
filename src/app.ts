@@ -16,6 +16,8 @@ import { createHealthRouter } from './modules/health/health.routes.js';
 import type { ReadinessDependencies } from './modules/health/readiness.service.js';
 import type { OrderControllerOptions } from './modules/orders/order.controller.js';
 import { createOrderRouter } from './modules/orders/order.routes.js';
+import type { PaymentControllerOptions } from './modules/payments/payment.controller.js';
+import { createPaymentRouter } from './modules/payments/payment.routes.js';
 import type { RestaurantControllerOptions } from './modules/restaurants/restaurant.controller.js';
 import { createRestaurantRouter } from './modules/restaurants/restaurant.routes.js';
 
@@ -28,6 +30,7 @@ export interface CreateAppOptions {
   evalOptions?: EvaluationControllerOptions;
   restaurantOptions?: RestaurantControllerOptions;
   orderOptions?: OrderControllerOptions;
+  paymentOptions?: PaymentControllerOptions;
   registerTestRoutes?: (app: Express) => void;
 }
 
@@ -46,7 +49,10 @@ export function createApp(options: CreateAppOptions = {}): Express {
   // Route-specific raw body parser for future signed payment webhooks,
   // mounted before the global JSON parser so unrelated routes do not retain raw bodies
   // and exact request bytes are preserved regardless of Content-Type.
-  app.post('/api/payments/webhook', express.raw({ type: () => true, limit: '64kb' }));
+  app.post(
+    '/api/payments/webhook',
+    express.raw({ type: () => true, limit: '64kb', inflate: false }),
+  );
 
   app.use(express.json({ limit: jsonLimit }));
 
@@ -68,6 +74,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       ...options.orderOptions,
     }),
   );
+  app.use('/api/payments', createPaymentRouter(options.paymentOptions));
 
   if (options.registerTestRoutes) {
     options.registerTestRoutes(app);

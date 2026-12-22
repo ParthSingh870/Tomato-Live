@@ -52,3 +52,6 @@ process.env['JWT_ISSUER'] = 'tomato-live';
 process.env['JWT_AUDIENCE'] = 'tomato-live-api';
 process.env['JWT_EXPIRES_IN_SECONDS'] = '43200';
 process.env['ENABLE_EVAL_ACTORS'] = 'false';
+process.env['PAYMENT_WEBHOOK_SECRET'] = 'test_only_payment_webhook_secret_not_eval';
+process.env['PAYMENT_WEBHOOK_TOLERANCE_SECONDS'] = '300';
+process.env['PAYMENT_AMOUNT_UNIT'] = 'RUPEES';

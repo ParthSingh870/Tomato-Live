@@ -101,6 +101,7 @@ npx prisma generate
 | `POST` | `/api/orders`               | Idempotent order creation (`CUSTOMER`, `Idempotency-Key` required)                                       |
 | `GET`  | `/api/orders/:id`           | Retrieve order details (owner customer/restaurant, assigned rider, or `ADMIN`)                           |
 | `POST` | `/api/orders/:id/status`    | Role-guarded order state machine transition (`ACCEPTED`, `READY`, `PICKED_UP`, `DELIVERED`, `CANCELLED`) |
+| `POST` | `/api/payments/webhook`     | Signed payment webhook (`X-Signature` HMAC-SHA256, durable `PaymentEvent` idempotency)                   |
 
 ## Liveness vs. Readiness
 
@@ -127,5 +128,11 @@ Stop only the conflicting process you own or update `POSTGRES_PORT` / `REDIS_POR
 - **Phase 2B.3 — Concurrency & Database Invariant Verification**: **Implemented** (isolated `tomato_live_test`, catalog & constraint suite, S1–S11 concurrency race suite, 15 invariant checks; see [docs/concurrency-testing.md](docs/concurrency-testing.md))
 - **Phase 3 — Auth, RBAC, Evaluation Actors & OpenAPI**: **Implemented** (HS256 JWT via `jose`, `scrypt` password verification, `requireAuth`/`requireRoles`/`requireSelfOrAdmin`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/eval/actors`, Swagger UI `/docs`; see [docs/authentication.md](docs/authentication.md))
 - **Phase 4 — Orders, State Machine, Pricing & Idempotency**: **Implemented** (`GET /api/restaurants/:id/menu`, `POST /api/orders`, `GET /api/orders/:id`, `POST /api/orders/:id/status`, centralized paise/rupee money utility, PostgreSQL `ON CONFLICT` idempotency, `Order -> DispatchOffer -> Rider` row locking; see [docs/orders.md](docs/orders.md))
-- **Phase 5+ — Payments, GEO, Dispatch, SSE, AI Support**: Planned
+- **Phase 5 — Signed Payment Webhooks & Replay Protection**: **Implemented** (`POST /api/payments/webhook`, HMAC-SHA256 raw-body verification with `timingSafeEqual`, timestamp tolerance, durable `PaymentEvent` deduplication, `AMOUNT_MISMATCH` / `ALREADY_PAID` / `ORDER_CANCELLED` handling, `scripts/send-test-payment.ts`, order input compatibility adapter; see [docs/payments.md](docs/payments.md))
+
+### Evaluation Deployment Checklist
+
+- Set `ENABLE_EVAL_ACTORS=true` in the evaluation deployment environment.
+- Configure `PAYMENT_WEBHOOK_SECRET` in the deployment environment using the competition-provided test credential (never commit secrets).
+- **Phase 6+ — GEO, Dispatch, SSE, AI Support**: Planned
 - **M1–M7 — Auth, Orders, GEO, Dispatch, SSE, Webhooks, AI Support**: Planned

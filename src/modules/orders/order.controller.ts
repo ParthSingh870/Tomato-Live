@@ -1,10 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { AppError } from '../../shared/errors/app-error.js';
-import {
-  createOrderBodySchema,
-  orderIdParamSchema,
-  updateOrderStatusBodySchema,
-} from './order.schemas.js';
+import { orderIdParamSchema, updateOrderStatusBodySchema } from './order.schemas.js';
+import { parseAndNormalizeCreateOrderBody } from './order-input.js';
 import { orderService, type OrderService } from './order.service.js';
 import { validateIdempotencyKeyHeader } from './order-idempotency.js';
 
@@ -37,20 +34,8 @@ export function createPostOrderHandler(options: OrderControllerOptions = {}) {
         req.header('idempotency-key'),
       );
 
-      const parsedBody = createOrderBodySchema.safeParse(req.body);
-      if (!parsedBody.success) {
-        next(
-          new AppError({
-            statusCode: 400,
-            code: 'VALIDATION_ERROR',
-            message: 'Invalid order creation payload',
-            details: parsedBody.error.issues,
-          }),
-        );
-        return;
-      }
-
-      const result = await service.createOrder(parsedBody.data, idempotencyKey, req.user);
+      const normalizedBody = parseAndNormalizeCreateOrderBody(req.body);
+      const result = await service.createOrder(normalizedBody, idempotencyKey, req.user);
       res.status(result.created ? 201 : 200).json(result.order);
     } catch (err) {
       next(err);

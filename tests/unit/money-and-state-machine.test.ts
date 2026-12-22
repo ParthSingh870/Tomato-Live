@@ -208,6 +208,79 @@ describe('PostgreSQL & Prisma 7 error extraction', () => {
     };
     expect(extractPgError(unknownPrismaError)).toEqual({});
     expect(mapDatabaseError(unknownPrismaError)).toBeNull();
+
+    expect(
+      mapDatabaseError({
+        code: 'P2010',
+        meta: {
+          driverAdapterError: { cause: { originalCode: 'TL001', message: 'OFFER_EXPIRED' } },
+        },
+      })?.code,
+    ).toBe('OFFER_EXPIRED');
+    expect(
+      mapDatabaseError({
+        code: 'P2010',
+        meta: {
+          driverAdapterError: {
+            cause: { originalCode: 'TL002', message: 'OFFER_NOT_YET_EXPIRED' },
+          },
+        },
+      })?.code,
+    ).toBe('OFFER_NOT_YET_EXPIRED');
+    expect(
+      mapDatabaseError({
+        code: 'P2010',
+        meta: {
+          driverAdapterError: { cause: { originalCode: 'TL002', message: 'END_REASON_REQUIRED' } },
+        },
+      })?.code,
+    ).toBe('VALIDATION_ERROR');
+    expect(
+      mapDatabaseError({
+        code: 'P2010',
+        meta: {
+          driverAdapterError: {
+            cause: { originalCode: 'TL002', message: 'ILLEGAL_OFFER_TRANSITION' },
+          },
+        },
+      })?.code,
+    ).toBe('INVALID_OFFER_TRANSITION');
+    expect(
+      mapDatabaseError({
+        code: 'P2010',
+        meta: {
+          driverAdapterError: {
+            cause: { originalCode: 'TL003', message: 'ORDER_NOT_DISPATCHABLE' },
+          },
+        },
+      })?.code,
+    ).toBe('ORDER_NOT_DISPATCHABLE');
+    expect(
+      mapDatabaseError({
+        code: 'P2002',
+        meta: {
+          driverAdapterError: {
+            cause: {
+              originalCode: '23505',
+              constraint: { index: 'dispatch_offers_one_active_claim_per_order' },
+            },
+          },
+        },
+      })?.code,
+    ).toBe('ORDER_ALREADY_CLAIMED');
+    expect(
+      mapDatabaseError({
+        code: 'P2010',
+        meta: {
+          driverAdapterError: {
+            cause: {
+              originalCode: '23514',
+              originalMessage: 'violates check constraint "riders_capacity_not_exceeded"',
+            },
+          },
+        },
+      })?.code,
+    ).toBe('RIDER_AT_CAPACITY');
   });
 });
 

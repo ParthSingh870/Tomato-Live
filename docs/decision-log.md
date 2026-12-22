@@ -181,3 +181,13 @@
 
 - **Decision**: Hash omitted `delivery_location` as `null` (decoupled from mutable `customers.home_lat/home_lng`), normalize UUIDs to lowercase while keeping `Idempotency-Key` case-sensitive, unwrap Prisma 7 `Pxxxx` codes to inspect `meta.driverAdapterError.cause.originalCode`, parse rupees via exact decimal strings, authorize order ownership before checking target `PLACED`, and lock `menu_items` `FOR SHARE` inside `createOrderIdempotent`.
 - **Reason**: Prevents customer address updates from breaking idempotent replays, prevents case-sensitive UUID lookup/aggregation bugs, ensures real PostgreSQL trigger/constraint SQLSTATEs map to accurate HTTP errors, eliminates sub-paise epsilon rounding, prevents status disclosure to unauthorized callers, and guarantees consistent menu snapshots.
+
+### 32. Phase 5 Signed Payment Webhooks, Replay Policy & Non-Aborting Audit Rows
+
+- **Decision**: Verify `X-Signature` (`t=<unix>,v1=<hex>`) against exact raw request bytes (`express.raw({ inflate: false, limit: '64kb' })`) before JSON parsing; return `409 DUPLICATE_PAYMENT_EVENT` / `409 PAYMENT_EVENT_CONFLICT` / `409 AMOUNT_MISMATCH` / `409 ALREADY_PAID` via typed transaction results returned after `COMMIT` rather than throwing inside PostgreSQL transactions.
+- **Reason**: Keeps duplicate/replay rejection explicit per competition brief while ensuring `AMOUNT_MISMATCH`, `ALREADY_PAID`, and `UNKNOWN_ORDER` `payment_events` audit rows are durably committed instead of rolled back by an aborted transaction.
+
+### 33. Phase 5.1 Order Compatibility Adapter, Dispatch SQLSTATE Mapping & Payment String Amounts
+
+- **Decision**: Add `src/modules/orders/order-input.ts` supporting canonical fields, camelCase/alias inputs, and case-insensitive restaurant-scoped item `name` resolution while keeping database `price_paise` authoritative; preserve canonical `{ menu_item_id, quantity }` hash encoding for ID-only items; map `TL001`, `TL002` (message-aware), `TL003`, `riders_capacity_not_exceeded`, and `dispatch_offers_one_active_claim_per_order` in `pg-errors.ts`; support strictly parsed decimal amount strings and untrimmed opaque `id` on `POST /api/payments/webhook`.
+- **Reason**: Supports evaluator callers that lack menu item IDs without weakening server-side pricing or idempotency, prepares precise dispatch error mapping for Phase 6, and handles string-encoded payment amounts safely without `z.coerce.number()`.

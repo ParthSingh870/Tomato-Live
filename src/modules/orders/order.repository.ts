@@ -202,8 +202,55 @@ export class OrderRepository {
 
         // Lock requested menu items FOR SHARE in deterministic ID order so concurrent
         // menu price or availability updates cannot produce inconsistent snapshots.
-        const menuIds = input.items.map((i) => i.menuItemId.toLowerCase());
-        const menuItems = await tx.$queryRaw<
+        const menuIds = input.items
+          .map((i) => i.menuItemId?.toLowerCase())
+          .filter((v): v is string => v !== undefined);
+        const menuNames = input.items
+          .map((i) => i.nameKey?.toLowerCase())
+          .filter((v): v is string => v !== undefined);
+
+        const itemsById =
+          menuIds.length > 0
+            ? await tx.$queryRaw<
+                Array<{
+                  id: string;
+                  restaurant_id: string;
+                  name: string;
+                  price_paise: number;
+                  is_available: boolean;
+                }>
+              >`
+                SELECT id, restaurant_id, name, price_paise, is_available
+                FROM menu_items
+                WHERE id = ANY(${menuIds}::uuid[])
+                ORDER BY id ASC
+                FOR SHARE
+              `
+            : [];
+
+        const itemsByName =
+          menuNames.length > 0
+            ? await tx.$queryRaw<
+                Array<{
+                  id: string;
+                  restaurant_id: string;
+                  name: string;
+                  price_paise: number;
+                  is_available: boolean;
+                }>
+              >`
+                SELECT id, restaurant_id, name, price_paise, is_available
+                FROM menu_items
+                WHERE restaurant_id = ${restaurant.id}::uuid
+                  AND LOWER(BTRIM(name)) = ANY(${menuNames}::text[])
+                ORDER BY id ASC
+                FOR SHARE
+              `
+            : [];
+
+        const menuById = new Map(itemsById.map((m) => [m.id.toLowerCase(), m]));
+        const menuByLowerName = new Map<
+          string,
           Array<{
             id: string;
             restaurant_id: string;
@@ -211,55 +258,115 @@ export class OrderRepository {
             price_paise: number;
             is_available: boolean;
           }>
-        >`
-          SELECT id, restaurant_id, name, price_paise, is_available
-          FROM menu_items
-          WHERE id = ANY(${menuIds}::uuid[])
-          ORDER BY id ASC
-          FOR SHARE
-        `;
+        >();
+        for (const row of itemsByName) {
+          const key = row.name.trim().toLowerCase();
+          const list = menuByLowerName.get(key) ?? [];
+          list.push(row);
+          menuByLowerName.set(key, list);
+        }
 
-        const menuById = new Map(menuItems.map((m) => [m.id.toLowerCase(), m]));
-        const pricedLines: Array<{
-          lineNo: number;
-          menuItemId: string;
-          name: string;
-          unitPricePaise: number;
-          quantity: number;
-        }> = [];
-
-        for (let idx = 0; idx < input.items.length; idx += 1) {
-          const requested = input.items[idx];
-          if (!requested) {
-            continue;
+        const aggregatedByResolvedId = new Map<
+          string,
+          {
+            menuItemId: string;
+            name: string;
+            unitPricePaise: number;
+            quantity: number;
           }
-          const menuId = requested.menuItemId.toLowerCase();
-          const menuItem = menuById.get(menuId);
+        >();
 
-          if (!menuItem || menuItem.restaurant_id.toLowerCase() !== restaurant.id.toLowerCase()) {
+        for (const requested of input.items) {
+          let resolved:
+            | {
+                id: string;
+                restaurant_id: string;
+                name: string;
+                price_paise: number;
+                is_available: boolean;
+              }
+            | undefined;
+
+          if (requested.menuItemId) {
+            const byId = menuById.get(requested.menuItemId.toLowerCase());
+            if (!byId || byId.restaurant_id.toLowerCase() !== restaurant.id.toLowerCase()) {
+              throw new AppError({
+                statusCode: 404,
+                code: 'MENU_ITEM_NOT_FOUND',
+                message: `Menu item ${requested.menuItemId} was not found for this restaurant`,
+              });
+            }
+            if (
+              requested.nameKey &&
+              byId.name.trim().toLowerCase() !== requested.nameKey.toLowerCase()
+            ) {
+              throw new AppError({
+                statusCode: 400,
+                code: 'VALIDATION_ERROR',
+                message: 'Menu item ID and name do not match',
+              });
+            }
+            resolved = byId;
+          } else if (requested.nameKey) {
+            const matches = menuByLowerName.get(requested.nameKey.toLowerCase()) ?? [];
+            if (matches.length === 0) {
+              throw new AppError({
+                statusCode: 404,
+                code: 'MENU_ITEM_NOT_FOUND',
+                message: `Menu item "${requested.displayName ?? requested.nameKey}" was not found for this restaurant`,
+              });
+            }
+            if (matches.length > 1) {
+              throw new AppError({
+                statusCode: 409,
+                code: 'AMBIGUOUS_MENU_ITEM',
+                message: `Multiple menu items matched "${requested.displayName ?? requested.nameKey}"`,
+              });
+            }
+            resolved = matches[0];
+          }
+
+          if (!resolved) {
             throw new AppError({
               statusCode: 404,
               code: 'MENU_ITEM_NOT_FOUND',
-              message: `Menu item ${menuId} was not found for this restaurant`,
+              message: 'Menu item not found for this restaurant',
             });
           }
 
-          if (!menuItem.is_available) {
+          if (!resolved.is_available) {
             throw new AppError({
               statusCode: 409,
               code: 'MENU_ITEM_UNAVAILABLE',
-              message: `Menu item "${menuItem.name}" is currently unavailable`,
+              message: `Menu item "${resolved.name}" is currently unavailable`,
             });
           }
 
-          pricedLines.push({
-            lineNo: idx + 1,
-            menuItemId: menuItem.id,
-            name: menuItem.name,
-            unitPricePaise: menuItem.price_paise,
-            quantity: requested.quantity,
+          const resolvedIdKey = resolved.id.toLowerCase();
+          const prev = aggregatedByResolvedId.get(resolvedIdKey);
+          const nextQty = (prev?.quantity ?? 0) + requested.quantity;
+          if (nextQty > 50) {
+            throw new AppError({
+              statusCode: 400,
+              code: 'VALIDATION_ERROR',
+              message: 'Combined quantity for a single menu item cannot exceed 50',
+            });
+          }
+
+          aggregatedByResolvedId.set(resolvedIdKey, {
+            menuItemId: resolved.id,
+            name: resolved.name,
+            unitPricePaise: resolved.price_paise,
+            quantity: nextQty,
           });
         }
+
+        const pricedLines = Array.from(aggregatedByResolvedId.values())
+          .sort((a, b) => a.menuItemId.localeCompare(b.menuItemId))
+          .map((line, idx) => ({
+            lineNo: idx + 1,
+            ...line,
+          }));
 
         const totalPaise = computeOrderTotalPaise(pricedLines);
 

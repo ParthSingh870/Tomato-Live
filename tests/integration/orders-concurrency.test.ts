@@ -373,4 +373,33 @@ describe('Orders HTTP concurrency suite (tomato_live_test)', () => {
 
     await assertAllInvariantsHold(dbClient);
   });
+
+  it('20 concurrent name-based order creations produce exactly 1 order, 1 item set, and 1 event', async () => {
+    const app = createApp({ evalOptions: { enableEvalActors: true } });
+    const { customer, restaurant } = await setupScenario(app);
+
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        request(app)
+          .post('/api/orders')
+          .set('Authorization', `Bearer ${customer.token}`)
+          .set('Idempotency-Key', 'race-name-based-20')
+          .send({
+            restaurantId: restaurant.id,
+            items: [{ name: 'Veg Thali', qty: 1 }],
+          }),
+      ),
+    );
+
+    expect(responses.filter((r) => r.status === 201)).toHaveLength(1);
+    expect(responses.filter((r) => r.status === 200)).toHaveLength(19);
+    const ids = new Set(responses.map((r) => (r.body as OrderResponse).id));
+    expect(ids.size).toBe(1);
+
+    const counts = await dbClient.query<{ o: number; e: number }>(
+      `SELECT (SELECT count(*)::int FROM orders) AS o, (SELECT count(*)::int FROM order_events WHERE type = 'ORDER_CREATED') AS e`,
+    );
+    expect(counts.rows[0]).toEqual({ o: 1, e: 1 });
+    await assertAllInvariantsHold(dbClient);
+  });
 });

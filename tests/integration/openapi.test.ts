@@ -60,12 +60,34 @@ describe('OpenAPI documentation endpoints', () => {
         '/api/auth/login',
         '/api/auth/me',
         '/api/eval/actors',
+        '/api/restaurants/{id}/menu',
+        '/api/orders',
+        '/api/orders/{id}',
+        '/api/orders/{id}/status',
+        '/api/payments/webhook',
       ]),
     );
+
+    const webhookOp = (
+      doc.paths['/api/payments/webhook'] as {
+        post: { security?: unknown; parameters?: Array<{ name: string; required?: boolean }> };
+      }
+    ).post;
+    expect(webhookOp.security).toBeUndefined();
+    expect(webhookOp.parameters?.some((p) => p.name === 'X-Signature' && p.required === true)).toBe(
+      true,
+    );
+
+    const createOrderSchema = (doc.components.schemas as Record<string, { description?: string }>)[
+      'CreateOrderRequest'
+    ];
+    expect(createOrderSchema?.description).toContain('restaurantId');
+    expect(createOrderSchema?.description).toContain('Server-side DB pricing');
 
     const raw = JSON.stringify(res.body);
     expect(raw).not.toContain('tomato_user');
     expect(raw).not.toContain('JWT_SECRET');
+    expect(raw).not.toContain('whsec_aiopen_r2_test');
   });
 
   it('GET /docs redirects or serves HTML, GET /docs/ returns 200 HTML, and Swagger UI assets load', async () => {

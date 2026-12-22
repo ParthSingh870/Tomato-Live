@@ -114,6 +114,18 @@ const envSchema = z.object({
   EVAL_MAX_RIDERS: intRangeField('EVAL_MAX_RIDERS', 500, 1, 5000),
   EVAL_MAX_RESTAURANTS: intRangeField('EVAL_MAX_RESTAURANTS', 100, 1, 1000),
   EVAL_MAX_CUSTOMERS: intRangeField('EVAL_MAX_CUSTOMERS', 1000, 1, 10000),
+
+  PAYMENT_WEBHOOK_SECRET: z
+    .string({ error: 'PAYMENT_WEBHOOK_SECRET is required' })
+    .trim()
+    .min(1, 'PAYMENT_WEBHOOK_SECRET is required'),
+  PAYMENT_WEBHOOK_TOLERANCE_SECONDS: intRangeField(
+    'PAYMENT_WEBHOOK_TOLERANCE_SECONDS',
+    300,
+    1,
+    86_400,
+  ),
+  PAYMENT_AMOUNT_UNIT: z.enum(['RUPEES', 'PAISE']).default('RUPEES'),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -142,6 +154,9 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
     EVAL_MAX_RIDERS: rawEnv['EVAL_MAX_RIDERS'],
     EVAL_MAX_RESTAURANTS: rawEnv['EVAL_MAX_RESTAURANTS'],
     EVAL_MAX_CUSTOMERS: rawEnv['EVAL_MAX_CUSTOMERS'],
+    PAYMENT_WEBHOOK_SECRET: rawEnv['PAYMENT_WEBHOOK_SECRET'],
+    PAYMENT_WEBHOOK_TOLERANCE_SECONDS: rawEnv['PAYMENT_WEBHOOK_TOLERANCE_SECONDS'],
+    PAYMENT_AMOUNT_UNIT: rawEnv['PAYMENT_AMOUNT_UNIT'],
   });
 
   if (!result.success) {

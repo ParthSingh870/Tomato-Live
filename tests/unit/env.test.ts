@@ -12,6 +12,7 @@ const validBaseEnv = {
   REDIS_PASSWORD: 'local_redis_password',
   REDIS_URL: 'redis://:local_redis_password@127.0.0.1:6380',
   JWT_SECRET: 'test_only_jwt_secret_minimum_32_characters_long_123456',
+  PAYMENT_WEBHOOK_SECRET: 'test_only_payment_webhook_secret',
 };
 
 describe('parseEnv', () => {
@@ -34,7 +35,28 @@ describe('parseEnv', () => {
       EVAL_MAX_RIDERS: 500,
       EVAL_MAX_RESTAURANTS: 100,
       EVAL_MAX_CUSTOMERS: 1000,
+      PAYMENT_WEBHOOK_TOLERANCE_SECONDS: 300,
+      PAYMENT_AMOUNT_UNIT: 'RUPEES',
     });
+  });
+
+  it('validates PAYMENT_WEBHOOK_SECRET, tolerance seconds, and PAYMENT_AMOUNT_UNIT', () => {
+    const { PAYMENT_WEBHOOK_SECRET: _omitted, ...missingSecret } = validBaseEnv;
+    expect(() => parseEnv(missingSecret)).toThrow(/PAYMENT_WEBHOOK_SECRET/);
+    expect(() => parseEnv({ ...validBaseEnv, PAYMENT_WEBHOOK_SECRET: '   ' })).toThrow(
+      /PAYMENT_WEBHOOK_SECRET/,
+    );
+    expect(
+      parseEnv({ ...validBaseEnv, PAYMENT_WEBHOOK_SECRET: 'whsec_test_19chars_' })
+        .PAYMENT_WEBHOOK_SECRET,
+    ).toBe('whsec_test_19chars_');
+    expect(() => parseEnv({ ...validBaseEnv, PAYMENT_WEBHOOK_TOLERANCE_SECONDS: '0' })).toThrow(
+      /PAYMENT_WEBHOOK_TOLERANCE_SECONDS/,
+    );
+    expect(parseEnv({ ...validBaseEnv, PAYMENT_AMOUNT_UNIT: 'PAISE' }).PAYMENT_AMOUNT_UNIT).toBe(
+      'PAISE',
+    );
+    expect(() => parseEnv({ ...validBaseEnv, PAYMENT_AMOUNT_UNIT: 'USD' })).toThrow();
   });
 
   it('validates JWT_SECRET and explicit boolean parsing for ENABLE_EVAL_ACTORS', () => {

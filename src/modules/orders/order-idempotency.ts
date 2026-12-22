@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { AppError } from '../../shared/errors/app-error.js';
+import type { NormalizedCreateOrderItem } from './order-input.js';
 
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{1,255}$/;
 
@@ -42,18 +43,31 @@ export function validateIdempotencyKeyHeader(
 }
 
 export interface NormalizedOrderItemInput {
-  menuItemId: string;
+  menuItemId?: string;
+  nameKey?: string;
+  displayName?: string;
   quantity: number;
 }
 
 export function normalizeOrderItems(
-  items: ReadonlyArray<{ menu_item_id: string; quantity: number }>,
+  items: ReadonlyArray<NormalizedCreateOrderItem | { menu_item_id: string; quantity: number }>,
 ): NormalizedOrderItemInput[] {
-  const quantities = new Map<string, number>();
+  const aggregated = new Map<string, NormalizedOrderItemInput>();
 
   for (const item of items) {
-    const normalizedId = item.menu_item_id.toLowerCase();
-    const nextQty = (quantities.get(normalizedId) ?? 0) + item.quantity;
+    const rawId = 'menu_item_id' in item ? item.menu_item_id : item.menuItemId;
+    const rawName = 'name' in item ? item.name : undefined;
+
+    const idPart = rawId ? rawId.toLowerCase() : undefined;
+    const nameKey = rawName ? rawName.trim().toLowerCase() : undefined;
+    const mapKey = idPart
+      ? nameKey
+        ? `id:${idPart}|name:${nameKey}`
+        : `id:${idPart}`
+      : `name:${nameKey ?? ''}`;
+
+    const existing = aggregated.get(mapKey);
+    const nextQty = (existing?.quantity ?? 0) + item.quantity;
     if (nextQty > 50) {
       throw new AppError({
         statusCode: 400,
@@ -61,12 +75,19 @@ export function normalizeOrderItems(
         message: 'Combined quantity for a single menu item cannot exceed 50',
       });
     }
-    quantities.set(normalizedId, nextQty);
+
+    const trimmedName = rawName?.trim();
+    aggregated.set(mapKey, {
+      ...(idPart ? { menuItemId: idPart } : {}),
+      ...(nameKey ? { nameKey } : {}),
+      ...(trimmedName ? { displayName: trimmedName } : {}),
+      quantity: nextQty,
+    });
   }
 
-  return Array.from(quantities.entries())
-    .map(([menuItemId, quantity]) => ({ menuItemId, quantity }))
-    .sort((a, b) => a.menuItemId.localeCompare(b.menuItemId));
+  return Array.from(aggregated.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, val]) => val);
 }
 
 function normalizeCoord(value: number): number {
@@ -76,22 +97,37 @@ function normalizeCoord(value: number): number {
 
 /**
  * Deterministic SHA-256 fingerprint over normalized client-provided inputs only.
- * Omitted delivery_location is represented as null so mutable customer home
- * coordinates do not alter the fingerprint of an identical HTTP request.
+ * Preserves canonical { menu_item_id, quantity } encoding for ID-only items
+ * so existing UUID-based order hashes remain 100% compatible.
  */
 export function computeOrderRequestHash(input: {
   restaurantId: string;
   items: ReadonlyArray<NormalizedOrderItemInput>;
   deliveryLocation: { lat: number; lng: number } | null;
 }): string {
-  const canonical = {
-    restaurant_id: input.restaurantId.toLowerCase(),
-    items: [...input.items]
-      .map((item) => ({
+  const canonicalItems = input.items.map((item) => {
+    if (item.menuItemId && !item.nameKey) {
+      return {
         menu_item_id: item.menuItemId.toLowerCase(),
         quantity: item.quantity,
-      }))
-      .sort((a, b) => a.menu_item_id.localeCompare(b.menu_item_id)),
+      };
+    }
+    if (item.menuItemId && item.nameKey) {
+      return {
+        menu_item_id: item.menuItemId.toLowerCase(),
+        name: item.nameKey,
+        quantity: item.quantity,
+      };
+    }
+    return {
+      name: item.nameKey ?? '',
+      quantity: item.quantity,
+    };
+  });
+
+  const canonical = {
+    restaurant_id: input.restaurantId.toLowerCase(),
+    items: canonicalItems,
     delivery_location: input.deliveryLocation
       ? {
           lat: normalizeCoord(input.deliveryLocation.lat),

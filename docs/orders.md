@@ -16,14 +16,21 @@ All endpoints require `Authorization: Bearer <jwt>` and return standard errors (
 - PostgreSQL stores all monetary values as **integer paise** (`menu_items.price_paise`, `orders.total_paise`, `order_items.unit_price_paise`, max `10_000_000` paise = ₹1,00,000).
 - Public API responses return numeric **rupees** (`paiseToRupees(paise)`, e.g., `53000` paise → `530`).
 - `rupeesToPaise()` uses exact decimal string parsing (rejecting >2 decimal places, scientific notation, negative/non-finite numbers, and unsafe integers rather than silently rounding). Note for future Phase 5 JSON webhooks: standard `JSON.parse()` converts numbers to IEEE-754 doubles, so extreme values in scientific notation are rejected unless sent within standard 2-decimal numeric range.
-- All totals are computed server-side from database `menu_items` rows using integer arithmetic (`computeOrderTotalPaise`). Client-supplied `price`, `total`, `status`, `payment_status`, or `rider_id` fields are rejected with `400 VALIDATION_ERROR`.
-- `order_items` snapshots `name` and `unit_price_paise` at creation time so subsequent menu price changes or item deactivation do not alter existing orders.
+- **Canonical request**: `restaurant_id`, `items: [{ menu_item_id, quantity }]`, optional `delivery_location: { lat, lng }`.
+- **Supported compatibility aliases**:
+  - Restaurant: `restaurant_id`, `restaurantId`
+  - Menu item: `menu_item_id`, `menuItemId`, `item_id`, `id`, or `name` (trimmed, case-insensitive within the selected restaurant; ambiguous matches return `409 AMBIGUOUS_MENU_ITEM`; conflicting ID/name or conflicting aliases return `400 VALIDATION_ERROR`)
+  - Quantity: `quantity`, `qty` (defaults to `1` when omitted; integer `1..50`)
+  - Delivery coordinates: `delivery_location`, `deliveryLocation`, `dropoff`, `drop_location`, `delivery`
+- **Server-authoritative pricing**: All totals are computed server-side from database `menu_items` rows using integer arithmetic (`computeOrderTotalPaise`). Optional client-supplied `price`, `unit_price`, `total`, or `amount` metadata is ignored for pricing; protected fields (`status`, `payment_status`, `refund_status`, `customer_id`, `rider_id`, `isAdmin`, etc.) are rejected with `400 VALIDATION_ERROR`.
+- `order_items` snapshots `name` and `unit_price_paise` at creation time so subsequent menu price changes, renames, or item deactivation do not alter existing orders.
 
 ## 3. Idempotent Order Creation (`Idempotency-Key`)
 
 - **Header rules**: `Idempotency-Key` is required, case-sensitive, must not be duplicated in `rawHeaders`, must not be blank/whitespace, and must match `^[\x21-\x7E]{1,255}$`.
 - **UUID normalization**: `restaurant_id`, `menu_item_id`, and `:id` path parameters are normalized to lowercase before aggregation, lookup, and hashing; `Idempotency-Key` remains opaque and case-sensitive.
-- **Canonical SHA-256 hash**: Computed over normalized client-provided inputs only (`restaurant_id`, aggregated & sorted `items` `[{ menu_item_id, quantity }]`, and `delivery_location` or explicit `null` when omitted). It excludes JWTs, request IDs, timestamps, mutable customer home addresses, and mutable menu prices. Therefore, omitting `delivery_location` and explicitly passing coordinates that happen to match the customer's current home address produce distinct fingerprints, and changing the customer's home address never invalidates a replay of an omitted-location request.
+- **Canonical SHA-256 hash**: Computed over normalized client-provided inputs only (`restaurant_id`, aggregated & sorted `items`, and `delivery_location` or explicit `null` when omitted). Equivalent aliases (`restaurant_id`/`restaurantId`, `menu_item_id`/`menuItemId`/`item_id`/`id`, `quantity`/`qty`, `delivery_location`/`deliveryLocation`, uppercase/lowercase UUIDs) produce identical fingerprints. Name-based and ID-based representations remain semantically distinct in the hash so replay never requires mutable menu resolution, while resolved items are re-aggregated by database `menu_item_id` inside the transaction to prevent mixing ID and name to bypass the 50-item cap.
+- **Customer cancellation policy**: Customers may cancel their own orders while in `PLACED`, `ACCEPTED`, or `READY` (releasing any `PENDING` or `ACCEPTED` claim atomically); cancellation after `PICKED_UP` is rejected (`409`).
 - **Menu snapshot consistency**: When creating a new order, `menu_items` rows are locked with `FOR SHARE` in deterministic `id` order inside the order creation transaction so concurrent price or availability updates cannot produce inconsistent snapshots.
 - **Outcomes**:
   - First request: inserts `orders`, `order_items`, and `ORDER_CREATED` `order_events` atomically in a single transaction, returning **HTTP 201**.

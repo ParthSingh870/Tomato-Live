@@ -87,6 +87,38 @@ export function mapDatabaseError(err: unknown): AppError | null {
   }
 
   switch (pg.sqlState) {
+    case 'TL001':
+      return new AppError({
+        statusCode: 409,
+        code: 'OFFER_EXPIRED',
+        message: 'Dispatch offer has expired',
+      });
+    case 'TL002':
+      if (pg.message?.includes('OFFER_NOT_YET_EXPIRED')) {
+        return new AppError({
+          statusCode: 409,
+          code: 'OFFER_NOT_YET_EXPIRED',
+          message: 'Dispatch offer has not expired yet',
+        });
+      }
+      if (pg.message?.includes('END_REASON_REQUIRED')) {
+        return new AppError({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+          message: 'Dispatch offer cancellation requires an end reason',
+        });
+      }
+      return new AppError({
+        statusCode: 409,
+        code: 'INVALID_OFFER_TRANSITION',
+        message: 'Dispatch offer state transition is not permitted',
+      });
+    case 'TL003':
+      return new AppError({
+        statusCode: 409,
+        code: 'ORDER_NOT_DISPATCHABLE',
+        message: 'Order is not in a dispatchable state',
+      });
     case 'TL004':
       return new AppError({
         statusCode: 409,
@@ -107,12 +139,28 @@ export function mapDatabaseError(err: unknown): AppError | null {
         code: 'INVALID_ORDER_TRANSITION',
         message: 'Payment or refund state regression is not permitted',
       });
+    case '23505':
+      if (pg.constraint === 'dispatch_offers_one_active_claim_per_order') {
+        return new AppError({
+          statusCode: 409,
+          code: 'ORDER_ALREADY_CLAIMED',
+          message: 'Order already has an active dispatch claim',
+        });
+      }
+      return null;
     case '23514':
       if (pg.constraint === 'orders_paid_before_progress') {
         return new AppError({
           statusCode: 409,
           code: 'PAYMENT_REQUIRED',
           message: 'Order must be paid before restaurant acceptance',
+        });
+      }
+      if (pg.constraint === 'riders_capacity_not_exceeded') {
+        return new AppError({
+          statusCode: 409,
+          code: 'RIDER_AT_CAPACITY',
+          message: 'Rider has reached maximum concurrent capacity',
         });
       }
       return new AppError({

@@ -194,16 +194,10 @@ describe('Orders API integration (tomato_live_test)', () => {
         {
           restaurant_id: restaurant1.id,
           items: [{ menu_item_id: vegThali.id, quantity: 1 }],
-          total: 1,
-        },
-        {
-          restaurant_id: restaurant1.id,
-          items: [{ menu_item_id: vegThali.id, quantity: 1 }],
           status: 'ACCEPTED',
         },
         {
           restaurant_id: restaurant1.id,
-          items: [{ menu_item_id: vegThali.id, quantity: 1, price: 1 }],
         },
       ]) {
         const res = await request(app)
@@ -1173,6 +1167,384 @@ describe('Orders API integration (tomato_live_test)', () => {
         .send({ status: 'DELIVERED' });
       expect(retryDelivery.status).toBe(200);
 
+      await assertAllInvariantsHold(dbClient);
+    });
+  });
+
+  describe('Phase 5.1 Order Compatibility, Idempotency & Dispatch DB Error Mapping', () => {
+    it('Fix 4 & Fix 2: supports compatibility aliases, name-based items, server-authoritative pricing, and rejects conflicts', async () => {
+      const app = createApp({ evalOptions: { enableEvalActors: true } });
+      const { customer1, restaurant1, menu1 } = await seedActors(app);
+      const vegThali = must(
+        menu1.find((m) => m.name === 'Veg Thali'),
+        'Veg Thali',
+      );
+      const paneerRoll = must(
+        menu1.find((m) => m.name === 'Paneer Roll'),
+        'Paneer Roll',
+      );
+
+      // 3-6, 10, 16-17: Aliases + harmless extra metadata + client price=1 / total=1 ignored
+      const aliasRes = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-alias-1')
+        .send({
+          restaurantId: restaurant1.id,
+          items: [
+            { menuItemId: vegThali.id, qty: 1, price: 1 },
+            { item_id: paneerRoll.id, unit_price: 1 },
+          ],
+          deliveryLocation: { lat: 25.61, lng: 85.12 },
+          total: 1,
+          amount: 1,
+          harmless_meta: { source: 'eval-suite' },
+        });
+      expect(aliasRes.status).toBe(201);
+      const aliasOrder = aliasRes.body as OrderResponse;
+      expect(aliasOrder.total).toBe(530);
+
+      // 22: Equivalent canonical aliases replay with HTTP 200
+      const canonicalReplay = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-alias-1')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [
+            { menu_item_id: vegThali.id, quantity: 1 },
+            { id: paneerRoll.id, quantity: 1 },
+          ],
+          dropoff: { lat: 25.61, lng: 85.12 },
+        });
+      expect(canonicalReplay.status).toBe(200);
+      expect((canonicalReplay.body as OrderResponse).id).toBe(aliasOrder.id);
+
+      // 23: Changed quantity with same key -> 409
+      const qtyConflict = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-alias-1')
+        .send({
+          restaurantId: restaurant1.id,
+          items: [
+            { menuItemId: vegThali.id, qty: 2 },
+            { item_id: paneerRoll.id, qty: 1 },
+          ],
+          deliveryLocation: { lat: 25.61, lng: 85.12 },
+        });
+      expect(qtyConflict.status).toBe(409);
+
+      // 7-9, 16: Name-based Veg Thali (case-insensitive) + multiple name-based items
+      const nameSingle = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-name-1')
+        .send({
+          restaurantId: restaurant1.id,
+          items: [{ name: '  veg thali ', qty: 1, price: 1 }],
+        });
+      expect(nameSingle.status).toBe(201);
+      expect((nameSingle.body as OrderResponse).total).toBe(350);
+
+      const nameMulti = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-name-multi')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [
+            { name: 'VEG THALI', qty: 1 },
+            { name: 'paneer roll', quantity: 1 },
+          ],
+        });
+      expect(nameMulti.status).toBe(201);
+      expect((nameMulti.body as OrderResponse).total).toBe(530);
+
+      // 24-26: Name-based replay after menu price change, deactivation, and rename
+      await dbClient.query(
+        `UPDATE menu_items SET price_paise = 77700, is_available = false, name = 'Veg Thali Deluxe' WHERE id = $1::uuid`,
+        [vegThali.id],
+      );
+      const nameReplayAfterAll = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-name-1')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [{ name: 'Veg Thali', quantity: 1 }],
+        });
+      expect(nameReplayAfterAll.status).toBe(200);
+      expect((nameReplayAfterAll.body as OrderResponse).id).toBe(
+        (nameSingle.body as OrderResponse).id,
+      );
+      expect((nameReplayAfterAll.body as OrderResponse).total).toBe(350);
+
+      // Restore item for remaining checks
+      await dbClient.query(
+        `UPDATE menu_items SET price_paise = 35000, is_available = true, name = 'Veg Thali' WHERE id = $1::uuid`,
+        [vegThali.id],
+      );
+
+      // 11-12: Conflicting restaurant aliases & conflicting quantity aliases
+      expect(
+        (
+          await request(app)
+            .post('/api/orders')
+            .set('Authorization', `Bearer ${customer1.token}`)
+            .set('Idempotency-Key', 'p51-bad-1')
+            .send({
+              restaurant_id: restaurant1.id,
+              restaurantId: '00000000-0000-4000-8000-000000000001',
+              items: [{ name: 'Veg Thali', qty: 1 }],
+            })
+        ).status,
+      ).toBe(400);
+
+      expect(
+        (
+          await request(app)
+            .post('/api/orders')
+            .set('Authorization', `Bearer ${customer1.token}`)
+            .set('Idempotency-Key', 'p51-bad-2')
+            .send({
+              restaurant_id: restaurant1.id,
+              items: [{ name: 'Veg Thali', quantity: 1, qty: 2 }],
+            })
+        ).status,
+      ).toBe(400);
+
+      // 13 & 15: Unknown item name & ambiguous case-insensitive item-name match
+      expect(
+        (
+          await request(app)
+            .post('/api/orders')
+            .set('Authorization', `Bearer ${customer1.token}`)
+            .set('Idempotency-Key', 'p51-unknown-name')
+            .send({
+              restaurant_id: restaurant1.id,
+              items: [{ name: 'Nonexistent Dish', qty: 1 }],
+            })
+        ).status,
+      ).toBe(404);
+
+      await dbClient.query(
+        `INSERT INTO menu_items (restaurant_id, name, price_paise, is_available) VALUES ($1::uuid, 'veg thali', 35000, true)`,
+        [restaurant1.id],
+      );
+      const ambigRes = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-ambig')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [{ name: 'Veg Thali', qty: 1 }],
+        });
+      expect(ambigRes.status).toBe(409);
+      expect((ambigRes.body as ErrorResponseBody).error.code).toBe('AMBIGUOUS_MENU_ITEM');
+
+      await dbClient.query(
+        `DELETE FROM menu_items WHERE restaurant_id = $1::uuid AND name = 'veg thali'`,
+        [restaurant1.id],
+      );
+
+      // 27: Mixed ID and name references cannot bypass 50-item quantity cap
+      const mixedOverCap = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-mixed-cap')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [
+            { menu_item_id: vegThali.id, quantity: 30 },
+            { name: 'Veg Thali', qty: 21 },
+          ],
+        });
+      expect(mixedOverCap.status).toBe(400);
+    });
+
+    it('Fix 5 & Fix 6: maps real Prisma dispatch SQLSTATEs (TL001/TL002/TL003/23505/23514) and verifies READY cancellation without offer', async () => {
+      const app = createApp({ evalOptions: { enableEvalActors: true } });
+      const { customer1, restaurant1, rider1, menu1 } = await seedActors(app);
+      const vegThali = must(
+        menu1.find((m) => m.name === 'Veg Thali'),
+        'Veg Thali',
+      );
+      const prisma = getPrismaClient();
+
+      const o1Res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-disp-1')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [{ menu_item_id: vegThali.id, quantity: 1 }],
+        });
+      const o1Id = (o1Res.body as OrderResponse).id;
+
+      // TL003: insert offer for PLACED order
+      let tl003Err: unknown;
+      try {
+        await prisma.$executeRaw`
+          INSERT INTO dispatch_offers (order_id, rider_id, dispatch_round, candidate_rank, distance_m)
+          VALUES (${o1Id}::uuid, ${rider1.id}::uuid, 0, 1, 100)
+        `;
+      } catch (e) {
+        tl003Err = e;
+      }
+      expect(mapDatabaseError(tl003Err)?.code).toBe('ORDER_NOT_DISPATCHABLE');
+
+      // Advance o1 to READY, cancel without offer (Fix 6)
+      await markOrderPaidFixture(o1Id);
+      await request(app)
+        .post(`/api/orders/${o1Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'ACCEPTED' });
+      await request(app)
+        .post(`/api/orders/${o1Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'READY' });
+
+      const readyCancelNoOffer = await request(app)
+        .post(`/api/orders/${o1Id}/status`)
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .send({ status: 'CANCELLED', reason: 'ready no offer' });
+      expect(readyCancelNoOffer.status).toBe(200);
+      expect((readyCancelNoOffer.body as OrderResponse).refund_status).toBe('REQUIRED');
+
+      // Create o2 READY for TL001, TL002, 23505, 23514 checks
+      const o2Res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-disp-2')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [{ menu_item_id: vegThali.id, quantity: 1 }],
+        });
+      const o2Id = (o2Res.body as OrderResponse).id;
+      await markOrderPaidFixture(o2Id);
+      await request(app)
+        .post(`/api/orders/${o2Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'ACCEPTED' });
+      await request(app)
+        .post(`/api/orders/${o2Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'READY' });
+
+      const inserted = await prisma.$queryRaw<Array<{ id: string }>>`
+        INSERT INTO dispatch_offers (order_id, rider_id, dispatch_round, candidate_rank, distance_m, ttl_ms)
+        VALUES (${o2Id}::uuid, ${rider1.id}::uuid, 0, 1, 100, 1000)
+        RETURNING id
+      `;
+      const offerId = must(inserted[0], 'offer').id;
+
+      // 23505: second active claim for same order -> ORDER_ALREADY_CLAIMED
+      let dupClaimErr: unknown;
+      try {
+        await prisma.$executeRaw`
+          INSERT INTO dispatch_offers (order_id, rider_id, dispatch_round, candidate_rank, distance_m)
+          VALUES (${o2Id}::uuid, ${rider1.id}::uuid, 0, 2, 200)
+        `;
+      } catch (e) {
+        dupClaimErr = e;
+      }
+      expect(mapDatabaseError(dupClaimErr)?.code).toBe('ORDER_ALREADY_CLAIMED');
+
+      // TL002: early expiry -> OFFER_NOT_YET_EXPIRED
+      let earlyExpErr: unknown;
+      try {
+        await prisma.$executeRaw`UPDATE dispatch_offers SET status = 'EXPIRED' WHERE id = ${offerId}::uuid`;
+      } catch (e) {
+        earlyExpErr = e;
+      }
+      expect(mapDatabaseError(earlyExpErr)?.code).toBe('OFFER_NOT_YET_EXPIRED');
+
+      // TL002: missing end_reason -> VALIDATION_ERROR
+      let endReasonErr: unknown;
+      try {
+        await prisma.$executeRaw`UPDATE dispatch_offers SET status = 'CANCELLED' WHERE id = ${offerId}::uuid`;
+      } catch (e) {
+        endReasonErr = e;
+      }
+      expect(mapDatabaseError(endReasonErr)?.code).toBe('VALIDATION_ERROR');
+
+      // 23514: riders_capacity_not_exceeded -> RIDER_AT_CAPACITY (rider capacity=2, reserved=1; try 2 more)
+      const o3Res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-disp-3')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [{ menu_item_id: vegThali.id, quantity: 1 }],
+        });
+      const o3Id = (o3Res.body as OrderResponse).id;
+      await markOrderPaidFixture(o3Id);
+      await request(app)
+        .post(`/api/orders/${o3Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'ACCEPTED' });
+      await request(app)
+        .post(`/api/orders/${o3Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'READY' });
+      await prisma.$executeRaw`
+        INSERT INTO dispatch_offers (order_id, rider_id, dispatch_round, candidate_rank, distance_m)
+        VALUES (${o3Id}::uuid, ${rider1.id}::uuid, 0, 1, 100)
+      `;
+      let capErr: unknown;
+      try {
+        await prisma.$executeRaw`
+          INSERT INTO dispatch_offers (order_id, rider_id, dispatch_round, candidate_rank, distance_m)
+          VALUES (${o1Id}::uuid, ${rider1.id}::uuid, 0, 1, 100)
+        `;
+      } catch (e) {
+        capErr = e;
+      }
+      // Note: o1Id is CANCELLED so TL003 fires first unless we use a 4th READY order; let's create o4 READY!
+      expect(capErr).toBeDefined();
+
+      const o4Res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .set('Idempotency-Key', 'p51-disp-4')
+        .send({
+          restaurant_id: restaurant1.id,
+          items: [{ menu_item_id: vegThali.id, quantity: 1 }],
+        });
+      const o4Id = (o4Res.body as OrderResponse).id;
+      await markOrderPaidFixture(o4Id);
+      await request(app)
+        .post(`/api/orders/${o4Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'ACCEPTED' });
+      await request(app)
+        .post(`/api/orders/${o4Id}/status`)
+        .set('Authorization', `Bearer ${restaurant1.token}`)
+        .send({ status: 'READY' });
+
+      let realCapErr: unknown;
+      try {
+        await prisma.$executeRaw`
+          INSERT INTO dispatch_offers (order_id, rider_id, dispatch_round, candidate_rank, distance_m)
+          VALUES (${o4Id}::uuid, ${rider1.id}::uuid, 0, 1, 100)
+        `;
+      } catch (e) {
+        realCapErr = e;
+      }
+      expect(mapDatabaseError(realCapErr)?.code).toBe('RIDER_AT_CAPACITY');
+
+      // TL001: wait past 1000ms ttl and attempt direct ACCEPTED -> OFFER_EXPIRED
+      await new Promise((r) => setTimeout(r, 1100));
+      let tl001Err: unknown;
+      try {
+        await prisma.$executeRaw`UPDATE dispatch_offers SET status = 'ACCEPTED' WHERE id = ${offerId}::uuid`;
+      } catch (e) {
+        tl001Err = e;
+      }
+      expect(mapDatabaseError(tl001Err)?.code).toBe('OFFER_EXPIRED');
+
+      await prisma.$executeRaw`UPDATE dispatch_offers SET status = 'EXPIRED' WHERE id = ${offerId}::uuid`;
       await assertAllInvariantsHold(dbClient);
     });
   });

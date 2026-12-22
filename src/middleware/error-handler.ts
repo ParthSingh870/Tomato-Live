@@ -58,6 +58,22 @@ export function createErrorHandler(options: ErrorHandlerOptions = {}) {
     }
 
     if (isBodyParserError(err)) {
+      if (err.type === 'encoding.unsupported' || err.status === 415 || err.statusCode === 415) {
+        appLogger.warn(
+          { request_id: requestId, status_code: 415 },
+          'Unsupported request content encoding',
+        );
+        const body: ErrorResponseBody = {
+          error: {
+            code: 'UNSUPPORTED_CONTENT_ENCODING',
+            message: 'Unsupported Content-Encoding on request body',
+            request_id: requestId,
+          },
+        };
+        res.status(415).json(body);
+        return;
+      }
+
       if (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413) {
         appLogger.warn(
           { request_id: requestId, status_code: 413 },

@@ -2,7 +2,8 @@ import { AppError } from '../../shared/errors/app-error.js';
 import type { AuthenticatedPrincipal } from '../../shared/types/auth.js';
 import { mapOrderToResponse, type OrderHydratedRecord } from './order.mapper.js';
 import { OrderRepository, type OrderRepositoryOptions } from './order.repository.js';
-import type { CreateOrderInput, OrderResponse, UpdateOrderStatusInput } from './order.schemas.js';
+import type { OrderResponse, UpdateOrderStatusInput } from './order.schemas.js';
+import type { NormalizedCreateOrderInput } from './order-input.js';
 import { computeOrderRequestHash, normalizeOrderItems } from './order-idempotency.js';
 
 export interface OrderServiceOptions extends OrderRepositoryOptions {
@@ -17,7 +18,7 @@ export class OrderService {
   }
 
   public async createOrder(
-    input: CreateOrderInput,
+    input: NormalizedCreateOrderInput,
     idempotencyKey: string,
     actor: AuthenticatedPrincipal,
   ): Promise<{ order: OrderResponse; created: boolean }> {
@@ -29,9 +30,9 @@ export class OrderService {
       });
     }
 
-    const restaurantId = input.restaurant_id.toLowerCase();
+    const restaurantId = input.restaurantId.toLowerCase();
     const normalizedItems = normalizeOrderItems(input.items);
-    const deliveryLocation = input.delivery_location ?? null;
+    const deliveryLocation = input.deliveryLocation;
 
     const requestHash = computeOrderRequestHash({
       restaurantId,
