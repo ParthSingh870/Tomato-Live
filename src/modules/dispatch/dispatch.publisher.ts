@@ -165,3 +165,21 @@ export class DispatchPublisher {
     }
   }
 }
+
+let sharedPublisher: DispatchPublisher | null = null;
+
+export function getSharedDispatchPublisher(): DispatchPublisher {
+  if (!sharedPublisher) {
+    sharedPublisher = new DispatchPublisher();
+  }
+  return sharedPublisher;
+}
+
+export async function closeSharedDispatchPublisher(): Promise<void> {
+  if (!sharedPublisher) {
+    return;
+  }
+  const pub = sharedPublisher;
+  sharedPublisher = null;
+  await pub.close();
+}

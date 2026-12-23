@@ -33,6 +33,7 @@ export class DispatchReconciler {
   private timer: NodeJS.Timeout | null = null;
   private started = false;
   private stopRequested = false;
+  private lifecycleGen = 0;
   private inFlightTick: Promise<ReconcileTickResult> | null = null;
   private lastErrorLogAt = 0;
 
@@ -72,7 +73,7 @@ export class DispatchReconciler {
       };
     }
 
-    const run = this.executeTick();
+    const run = this.executeTick(this.lifecycleGen);
     this.inFlightTick = run;
     try {
       return await run;
@@ -81,7 +82,7 @@ export class DispatchReconciler {
     }
   }
 
-  private async executeTick(): Promise<ReconcileTickResult> {
+  private async executeTick(gen: number): Promise<ReconcileTickResult> {
     const startMs = Date.now();
     let orderIds: string[];
 
@@ -117,7 +118,7 @@ export class DispatchReconciler {
     let lastErrorName: string | undefined;
 
     for (let i = 0; i < orderIds.length; i += this.publishConcurrency) {
-      if (this.stopRequested || publisherUnavailable) {
+      if (this.stopRequested || gen !== this.lifecycleGen || publisherUnavailable) {
         skippedCount += orderIds.length - i;
         break;
       }
@@ -198,18 +199,18 @@ export class DispatchReconciler {
     };
   }
 
-  private scheduleNext(): void {
-    if (!this.started || this.stopRequested) {
+  private scheduleNext(gen: number): void {
+    if (!this.started || this.stopRequested || gen !== this.lifecycleGen) {
       return;
     }
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (!this.started || this.stopRequested) {
+      if (!this.started || this.stopRequested || gen !== this.lifecycleGen) {
         return;
       }
       void this.tick().finally(() => {
-        if (this.started && !this.stopRequested) {
-          this.scheduleNext();
+        if (this.started && !this.stopRequested && gen === this.lifecycleGen) {
+          this.scheduleNext(gen);
         }
       });
     }, this.intervalMs);
@@ -220,12 +221,14 @@ export class DispatchReconciler {
     if (this.started) {
       return;
     }
+    this.lifecycleGen += 1;
     this.stopRequested = false;
     this.started = true;
-    this.scheduleNext();
+    this.scheduleNext(this.lifecycleGen);
   }
 
   public async stop(): Promise<void> {
+    this.lifecycleGen += 1;
     this.stopRequested = true;
     this.started = false;
     if (this.timer) {

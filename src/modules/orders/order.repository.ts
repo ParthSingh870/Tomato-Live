@@ -506,6 +506,16 @@ export class OrderRepository {
     reason?: string;
     actor: AuthenticatedPrincipal;
   }): Promise<OrderHydratedRecord> {
+    const detailed = await this.transitionOrderStatusDetailed(input);
+    return detailed.order;
+  }
+
+  public async transitionOrderStatusDetailed(input: {
+    orderId: string;
+    targetStatus: OrderStatus;
+    reason?: string;
+    actor: AuthenticatedPrincipal;
+  }): Promise<{ order: OrderHydratedRecord; isIdempotentRepeat: boolean }> {
     const db = this.getDb();
     const orderId = input.orderId.toLowerCase();
 
@@ -599,7 +609,7 @@ export class OrderRepository {
               message: 'Order not found',
             });
           }
-          return existing;
+          return { order: existing, isIdempotentRepeat: true };
         }
 
         const targetStatus = input.targetStatus as Exclude<OrderStatus, 'PLACED'>;
@@ -672,7 +682,7 @@ export class OrderRepository {
             message: 'Order not found',
           });
         }
-        return updated;
+        return { order: updated, isIdempotentRepeat: false };
       });
     } catch (err) {
       if (err instanceof AppError) {

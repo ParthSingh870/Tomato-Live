@@ -16,6 +16,12 @@ import {
 } from '../../infrastructure/queue/dispatch-job.schemas.js';
 import type { DispatchProcessor } from './dispatch.types.js';
 
+export interface WorkerCleanupResult {
+  ok: boolean;
+  timedOut: boolean;
+  errors: string[];
+}
+
 export interface DispatchWorkerOptions {
   processor: DispatchProcessor;
   connection?: Redis;
@@ -26,6 +32,7 @@ export interface DispatchWorkerOptions {
   stalledIntervalMs?: number;
   maxStalledCount?: number;
   startupTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
   logger?: Logger;
 }
 
@@ -39,6 +46,7 @@ export class DispatchWorkerRunner {
   private readonly stalledIntervalMs: number;
   private readonly maxStalledCount: number;
   private readonly startupTimeoutMs: number;
+  private readonly shutdownTimeoutMs: number;
   private readonly logger: Logger;
 
   private worker: Worker<DispatchJobData, unknown> | null = null;
@@ -46,7 +54,7 @@ export class DispatchWorkerRunner {
   private ready = false;
   private stopRequested = false;
   private startPromise: Promise<void> | null = null;
-  private stopPromise: Promise<void> | null = null;
+  private stopPromise: Promise<WorkerCleanupResult> | null = null;
 
   constructor(options: DispatchWorkerOptions) {
     this.processor = options.processor;
@@ -58,6 +66,7 @@ export class DispatchWorkerRunner {
     this.stalledIntervalMs = options.stalledIntervalMs ?? 5_000;
     this.maxStalledCount = options.maxStalledCount ?? 2;
     this.startupTimeoutMs = options.startupTimeoutMs ?? 10_000;
+    this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? 8_000;
     this.logger = options.logger ?? defaultLogger;
   }
 
@@ -210,23 +219,45 @@ export class DispatchWorkerRunner {
     return runStart;
   }
 
-  private async cleanupWorker(force: boolean): Promise<void> {
+  private async cleanupWorker(force: boolean): Promise<WorkerCleanupResult> {
     const activeWorker = this.worker;
     const conn = this.ownedConnection;
     this.ready = false;
     this.worker = null;
     this.ownedConnection = null;
 
+    const errors: string[] = [];
+    let closeTimedOut = false;
+
     if (activeWorker) {
       let closeTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
-          activeWorker.close(force).catch(() => undefined),
-          new Promise<void>((resolve) => {
-            closeTimer = setTimeout(resolve, 3_000);
+        const timeoutMs = force ? 3_000 : this.shutdownTimeoutMs;
+        const closePromise = activeWorker.close(force);
+        closePromise.catch((err: unknown) => {
+          errors.push(err instanceof Error ? err.message : 'Worker close error');
+        });
+        const raced = await Promise.race([
+          closePromise.then(() => 'closed' as const).catch(() => 'error' as const),
+          new Promise<'timeout'>((resolve) => {
+            closeTimer = setTimeout(() => {
+              resolve('timeout');
+            }, timeoutMs);
             closeTimer.unref();
           }),
         ]);
+        if (raced === 'timeout') {
+          closeTimedOut = true;
+          errors.push(`Worker close timed out after ${String(timeoutMs)}ms`);
+          this.logger.error(
+            {
+              queue_name: DISPATCH_QUEUE_NAME,
+              shutdown_timeout_ms: timeoutMs,
+              force,
+            },
+            'Dispatch worker graceful close timed out; forcing connection disconnect',
+          );
+        }
       } finally {
         if (closeTimer !== undefined) {
           clearTimeout(closeTimer);
@@ -235,26 +266,42 @@ export class DispatchWorkerRunner {
     }
 
     if (conn) {
-      await closeBullMqConnection(conn);
+      try {
+        await closeBullMqConnection(conn);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : 'Redis connection close error');
+      }
     }
+
+    const ok = errors.length === 0 && !closeTimedOut;
+    if (ok && !force) {
+      this.logger.info({ queue_name: DISPATCH_QUEUE_NAME }, 'Dispatch worker closed cleanly');
+    } else if (!ok) {
+      this.logger.error(
+        { queue_name: DISPATCH_QUEUE_NAME, errors, timed_out: closeTimedOut },
+        'Dispatch worker closed with errors',
+      );
+    }
+
+    return { ok, timedOut: closeTimedOut, errors };
   }
 
-  public async stop(): Promise<void> {
+  public async stop(): Promise<WorkerCleanupResult> {
     this.stopRequested = true;
     if (this.stopPromise) {
       return this.stopPromise;
     }
     if (!this.worker && !this.ownedConnection && !this.startPromise) {
       this.ready = false;
-      return;
+      return { ok: true, timedOut: false, errors: [] };
     }
 
-    const runStop = (async () => {
+    const runStop = (async (): Promise<WorkerCleanupResult> => {
       try {
         if (this.startPromise) {
           await this.startPromise.catch(() => undefined);
         }
-        await this.cleanupWorker(false);
+        return await this.cleanupWorker(false);
       } finally {
         this.stopPromise = null;
       }

@@ -1,5 +1,10 @@
+import { logger } from '../../config/logger.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import type { AuthenticatedPrincipal } from '../../shared/types/auth.js';
+import {
+  getSharedDispatchPublisher,
+  type DispatchPublisher,
+} from '../dispatch/dispatch.publisher.js';
 import { mapOrderToResponse, type OrderHydratedRecord } from './order.mapper.js';
 import { OrderRepository, type OrderRepositoryOptions } from './order.repository.js';
 import type { OrderResponse, UpdateOrderStatusInput } from './order.schemas.js';
@@ -8,13 +13,16 @@ import { computeOrderRequestHash, normalizeOrderItems } from './order-idempotenc
 
 export interface OrderServiceOptions extends OrderRepositoryOptions {
   repository?: OrderRepository;
+  dispatchPublisher?: DispatchPublisher | null;
 }
 
 export class OrderService {
   private readonly repository: OrderRepository;
+  private readonly dispatchPublisherOverride?: DispatchPublisher | null | undefined;
 
   constructor(options: OrderServiceOptions = {}) {
     this.repository = options.repository ?? new OrderRepository(options);
+    this.dispatchPublisherOverride = options.dispatchPublisher;
   }
 
   public async createOrder(
@@ -91,13 +99,39 @@ export class OrderService {
     input: UpdateOrderStatusInput,
     actor: AuthenticatedPrincipal,
   ): Promise<OrderResponse> {
-    const updated = await this.repository.transitionOrderStatus({
+    const result = await this.repository.transitionOrderStatusDetailed({
       orderId,
       targetStatus: input.status,
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
       actor,
     });
-    return mapOrderToResponse(updated);
+    const mapped = mapOrderToResponse(result.order);
+
+    if (!result.isIdempotentRepeat && result.order.status === 'READY') {
+      const publisher =
+        this.dispatchPublisherOverride === undefined
+          ? getSharedDispatchPublisher()
+          : this.dispatchPublisherOverride;
+      if (publisher) {
+        try {
+          await publisher.publishDispatchJobBestEffort({
+            orderId: result.order.id,
+            source: 'ready',
+          });
+        } catch (err) {
+          // Best-effort post-commit publish: never fail a committed READY transition
+          logger.warn(
+            {
+              order_id: result.order.id,
+              errName: err instanceof Error ? err.name : 'Error',
+            },
+            'Post-commit READY dispatch publication threw unexpectedly',
+          );
+        }
+      }
+    }
+
+    return mapped;
   }
 
   private assertCanViewOrder(order: OrderHydratedRecord, actor: AuthenticatedPrincipal): void {

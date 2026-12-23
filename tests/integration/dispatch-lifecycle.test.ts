@@ -1,4 +1,6 @@
+import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import { Queue } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -365,5 +367,166 @@ describe('Dispatch Lifecycle, Worker Reliability, Connection Ownership & Cleanup
       await wrongNameQueue.close().catch(() => undefined);
       await closeBullMqConnection(conn);
     }
+  });
+
+  it('Part 3A: allows active slow processor running > 3s to complete gracefully during worker shutdown', async () => {
+    const keyPrefix = `tl-test-slowstop-${randomUUID().slice(0, 8)}`;
+    const bullPrefix = buildBullMqPrefix(keyPrefix);
+    const publisher = new DispatchPublisher({ prefix: bullPrefix });
+    let completed = false;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((r) => {
+      enteredResolve = r;
+    });
+
+    const worker = new DispatchWorkerRunner({
+      prefix: bullPrefix,
+      shutdownTimeoutMs: 10_000,
+      processor: async () => {
+        enteredResolve();
+        await new Promise((r) => setTimeout(r, 3_200));
+        completed = true;
+        return { ok: true };
+      },
+    });
+    await worker.start();
+
+    try {
+      const pubRes = await publisher.publishDispatchJob({ orderId: randomUUID(), source: 'ready' });
+      expect(pubRes.accepted).toBe(true);
+      await entered;
+      await worker.stop();
+      expect(completed).toBe(true);
+      expect(worker.isRunning()).toBe(false);
+    } finally {
+      await worker.stop();
+      await obliterateIsolatedBullMqQueue(publisher.getQueue(), keyPrefix);
+      await publisher.close();
+    }
+  });
+
+  it('Part 3B (7B.1): enforces worker close timeout, failed cleanup reporting, repeated stop, Windows IPC graceful shutdown, and startup-failure exit', async () => {
+    // 1. Worker close timeout -> returns { ok: false, timedOut: true } without hanging
+    const keyPrefix = `tl-test-wto-${randomUUID().slice(0, 8)}`;
+    const bullPrefix = buildBullMqPrefix(keyPrefix);
+    const publisher = new DispatchPublisher({ prefix: bullPrefix });
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((r) => {
+      enteredResolve = r;
+    });
+    const slowWorker = new DispatchWorkerRunner({
+      prefix: bullPrefix,
+      shutdownTimeoutMs: 150,
+      processor: async () => {
+        enteredResolve();
+        await new Promise((r) => setTimeout(r, 800));
+        return { ok: true };
+      },
+    });
+    await slowWorker.start();
+    try {
+      await publisher.publishDispatchJob({ orderId: randomUUID(), source: 'ready' });
+      await entered;
+      const stopRes = await slowWorker.stop();
+      expect(stopRes.ok).toBe(false);
+      expect(stopRes.timedOut).toBe(true);
+      expect(stopRes.errors.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await new Promise((r) => setTimeout(r, 700));
+      await obliterateIsolatedBullMqQueue(publisher.getQueue(), keyPrefix);
+      await publisher.close();
+    }
+
+    // 2. Failed resource cleanup -> continues other cleanup, reports failure, does NOT log 'stopped cleanly'
+    const capLogger = createLogger({ level: 'silent', service: 'tomato-live-test' });
+    const infoSpy = vi.spyOn(capLogger, 'info');
+    const infraErr = new DispatchWorkerInfrastructure({
+      prefix: `tl-test-cln-${randomUUID().slice(0, 8)}`,
+      logger: capLogger,
+      checkDatabase: () => Promise.resolve('up'),
+      closeDatabase: () => Promise.reject(new Error('db close failed')),
+      closeRedis: () => Promise.reject(new Error('redis close failed')),
+    });
+    await infraErr.start();
+    const stopErrRes = await infraErr.stop();
+    expect(stopErrRes.ok).toBe(false);
+    expect(stopErrRes.state).toBe('stopped');
+    expect(stopErrRes.errors.some((e) => e.includes('db close failed'))).toBe(true);
+    expect(stopErrRes.errors.some((e) => e.includes('redis close failed'))).toBe(true);
+    expect(
+      infoSpy.mock.calls.some((call) => JSON.stringify(call).includes('stopped cleanly')),
+    ).toBe(false);
+
+    // Repeated stop is idempotent
+    const stopRepeat = await infraErr.stop();
+    expect(stopRepeat).toEqual({ ok: true, state: 'stopped', errors: [] });
+
+    // 3. Real compiled worker child process: IPC graceful shutdown (exit 0) and failed startup (exit 1)
+    const workerEntry = resolve('dist/worker.js');
+    const ipcPrefix = `tl-test-ipc-${randomUUID().slice(0, 8)}`;
+    const child = fork(workerEntry, [], {
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        REDIS_KEY_PREFIX: ipcPrefix,
+      },
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const ipcResult = await new Promise<{
+      ready: boolean;
+      doneCode: number;
+      exitCode: number | null;
+    }>((resolveChild, rejectChild) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        rejectChild(new Error('Timed out waiting for compiled worker IPC graceful shutdown'));
+      }, 12_000);
+      timer.unref();
+      let ready = false;
+      let doneCode = -1;
+      child.on('message', (msg: unknown) => {
+        if (typeof msg === 'object' && msg !== null) {
+          const m = msg as { type?: string; exitCode?: number };
+          if (m.type === 'TOMATO_TEST_READY') {
+            ready = true;
+            child.send('TOMATO_TEST_SHUTDOWN');
+          } else if (m.type === 'TOMATO_TEST_SHUTDOWN_DONE') {
+            doneCode = m.exitCode ?? -1;
+          }
+        }
+      });
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        resolveChild({ ready, doneCode, exitCode: code });
+      });
+    });
+    expect(ipcResult.ready).toBe(true);
+    expect(ipcResult.doneCode).toBe(0);
+    expect(ipcResult.exitCode).toBe(0);
+
+    // 4. Failed startup exits non-zero cleanly without hanging
+    const failChild = fork(workerEntry, [], {
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        REDIS_PORT: '6399',
+        REDIS_URL: 'redis://127.0.0.1:6399',
+      },
+      stdio: 'ignore',
+    });
+    const failExitCode = await new Promise<number | null>((resolveFail, rejectFail) => {
+      const timer = setTimeout(() => {
+        failChild.kill('SIGKILL');
+        rejectFail(new Error('Failed worker startup left process alive'));
+      }, 15_000);
+      timer.unref();
+      failChild.once('exit', (code) => {
+        clearTimeout(timer);
+        resolveFail(code);
+      });
+    });
+    expect(failExitCode).toBe(1);
   });
 });

@@ -544,6 +544,62 @@ describe('Dispatch Reconciliation R1-R20 (tomato_live_test)', () => {
       const stopStart = Date.now();
       await recGated.stop();
       expect(Date.now() - stopStart).toBeLessThan(1_000);
+
+      // Part 3C: Reconciler restart protection — old timed-out tick released after stop+start cannot publish chunks
+      let releaseOldTick!: () => void;
+      const oldTickGate = new Promise<void>((r) => {
+        releaseOldTick = r;
+      });
+      const publishedAfterRestart: string[] = [];
+      const orderSpy = {
+        publishDispatchJobBestEffort: (input: { orderId: string }) => {
+          publishedAfterRestart.push(input.orderId);
+          return Promise.resolve({
+            accepted: true,
+            queueName: 'tl-dispatch',
+            jobId: '1',
+            deduplicationId: `order-${input.orderId}`,
+          });
+        },
+      } as unknown as DispatchPublisher;
+
+      let scanCount = 0;
+      const genRepo = {
+        findSchedulingCandidates: async () => {
+          scanCount += 1;
+          if (scanCount === 1) {
+            await oldTickGate;
+            return {
+              dueOrderIds: [dueId, orphId],
+              orphanOrderIds: [],
+              expiredOfferOrderIds: [],
+              allOrderIds: [dueId, orphId],
+            };
+          }
+          return {
+            dueOrderIds: [],
+            orphanOrderIds: [],
+            expiredOfferOrderIds: [],
+            allOrderIds: [],
+          };
+        },
+      } as unknown as DispatchScheduleRepository;
+
+      const recRestart = new DispatchReconciler({
+        publisher: orderSpy,
+        scheduleRepository: genRepo,
+        shutdownTimeoutMs: 100,
+        intervalMs: 5_000,
+      });
+      const oldTickP = recRestart.tick();
+      await recRestart.stop();
+      recRestart.start();
+      releaseOldTick();
+      const oldTickResult = await oldTickP;
+      expect(oldTickResult.skippedCount).toBe(2);
+      expect(publishedAfterRestart).toEqual([]);
+      await recRestart.stop();
+
       releaseGated();
       await gatedTickP;
     } finally {

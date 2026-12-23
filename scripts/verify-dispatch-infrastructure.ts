@@ -105,6 +105,7 @@ async function main(): Promise<void> {
   let worker: InstanceType<typeof DispatchWorkerRunner> | null = null;
   let releaseJob: (() => void) | undefined;
   let primaryError: unknown;
+  let reportPayload: Record<string, unknown> | null = null;
 
   try {
     await verifyPrismaAndPgUseSameTestDb(getPrismaClient(), dbClient);
@@ -218,43 +219,38 @@ async function main(): Promise<void> {
     assertCondition(redisUnavailableHandled, 'Expected unavailable Redis startup to reject');
     assertCondition(startupFailureCleaned, 'Expected failed startup to clean up state and queue');
 
-    console.log(
-      JSON.stringify(
-        {
-          ok: true,
-          verifiedCompiledDist: true,
-          workerStartup,
-          workerShutdown,
-          publishAccepted: pubRes.accepted,
-          completedWhileShuttingDown,
-          finalJobState,
-          databaseDownRejected,
-          redisUnavailableHandled,
-          startupFailureCleaned,
-        },
-        null,
-        2,
-      ),
-    );
+    reportPayload = {
+      ok: true,
+      verifiedCompiledDist: true,
+      workerStartup,
+      workerShutdown,
+      publishAccepted: pubRes.accepted,
+      completedWhileShuttingDown,
+      finalJobState,
+      databaseDownRejected,
+      redisUnavailableHandled,
+      startupFailureCleaned,
+    };
   } catch (err) {
     primaryError = err;
   } finally {
     releaseJob?.();
-    try {
-      if (worker) {
-        await worker.stop();
-      }
-      await obliterateIsolatedBullMqQueue(publisher.getQueue(), verifyPrefix).catch(
-        () => undefined,
-      );
-      await publisher.close();
-      await infra.stop();
-      await truncateTestTables(dbClient);
-      await dbClient.end();
-      await closePrismaClient();
-    } catch (cleanupErr) {
-      if (!primaryError) {
-        primaryError = cleanupErr;
+    const cleanupSteps: Array<() => Promise<unknown>> = [
+      () => (worker ? worker.stop() : Promise.resolve()),
+      () => obliterateIsolatedBullMqQueue(publisher.getQueue(), verifyPrefix),
+      () => publisher.close(),
+      () => infra.stop(),
+      () => truncateTestTables(dbClient),
+      () => dbClient.end(),
+      () => closePrismaClient(),
+    ];
+    for (const step of cleanupSteps) {
+      try {
+        await step();
+      } catch (cleanupErr) {
+        if (primaryError === undefined) {
+          primaryError = cleanupErr;
+        }
       }
     }
   }
@@ -262,7 +258,10 @@ async function main(): Promise<void> {
   if (primaryError !== undefined) {
     console.error(primaryError instanceof Error ? primaryError.message : 'Verification failed');
     process.exitCode = 1;
+    return;
   }
+
+  console.log(JSON.stringify(reportPayload, null, 2));
 }
 
 const isMain =

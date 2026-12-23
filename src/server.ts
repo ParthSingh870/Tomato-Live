@@ -3,6 +3,7 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { closePrismaClient } from './infrastructure/database/prisma.js';
 import { closeRedisClient } from './infrastructure/redis/redis-client.js';
+import { closeSharedDispatchPublisher } from './modules/dispatch/dispatch.publisher.js';
 import { startRiderLocationCleanupLifecycle } from './modules/riders/rider-cleanup.lifecycle.js';
 
 export interface GracefulShutdownOptions {
@@ -78,7 +79,9 @@ if (env.NODE_ENV !== 'test') {
         });
       }),
     closeDatabase: closePrismaClient,
-    closeRedis: closeRedisClient,
+    closeRedis: async () => {
+      await Promise.all([closeSharedDispatchPublisher(), closeRedisClient()]);
+    },
     onComplete: (code) => process.exit(code),
   });
 
