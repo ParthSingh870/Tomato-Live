@@ -1,7 +1,9 @@
+import type { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 
 const EXPECTED_TEST_REDIS_PORT = '6380';
 const ALLOWED_PREFIXES = ['tl-test-', 'tl-bench-', 'tomato-live-test'] as const;
+const EXPECTED_DISPATCH_QUEUE_NAME = 'tl-dispatch';
 
 export function getVerifiedTestRedisConfig(): { url: string; host: string; port: number } {
   const urlStr = process.env['REDIS_URL'];
@@ -79,4 +81,25 @@ export async function removeIsolatedRedisNamespaceKeys(
     }
   }
   return deleted;
+}
+
+export async function obliterateIsolatedBullMqQueue(
+  queue: Queue,
+  redisKeyPrefix: string,
+  expectedQueueName: string = EXPECTED_DISPATCH_QUEUE_NAME,
+): Promise<void> {
+  const safePrefix = assertIsolatedRedisNamespace(redisKeyPrefix);
+  const expectedBullPrefix = `${safePrefix}-bull`;
+  const actualPrefix = queue.opts.prefix;
+  if (!actualPrefix || actualPrefix !== expectedBullPrefix) {
+    throw new Error(
+      `Refusing BullMQ obliterate: queue prefix "${String(actualPrefix)}" does not match expected "${expectedBullPrefix}".`,
+    );
+  }
+  if (queue.name !== expectedQueueName) {
+    throw new Error(
+      `Refusing BullMQ obliterate: queue name "${queue.name}" does not match expected "${expectedQueueName}".`,
+    );
+  }
+  await queue.obliterate({ force: true });
 }

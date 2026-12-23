@@ -28,6 +28,8 @@
     "test": "vitest run tests/unit tests/integration",
     "test:payments": "vitest run tests/unit/payment-signature.test.ts tests/integration/payments.test.ts tests/integration/payments-concurrency.test.ts",
     "test:locations": "vitest run tests/unit/rider-location.test.ts tests/integration/rider-locations.test.ts tests/integration/rider-locations-concurrency.test.ts",
+    "test:dispatch-infra": "vitest run tests/integration/dispatch-queue.test.ts tests/integration/dispatch-reconciler.test.ts tests/integration/dispatch-lifecycle.test.ts",
+    "verify:dispatch-infra": "tsx scripts/verify-dispatch-infrastructure.ts",
     "test:infra": "vitest run tests/integration/database.test.ts tests/integration/redis.test.ts tests/integration/readiness.test.ts",
     "test:db": "vitest run tests/database/constraints.test.ts tests/database/recovery.test.ts",
     "test:race": "vitest run tests/database/concurrency.test.ts",
@@ -36,6 +38,7 @@
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "bullmq": "6.9.0",
     "express": "^5.3.0",
     "helmet": "^9.0.0",
     "ioredis": "^6.2.0",

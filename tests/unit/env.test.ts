@@ -44,7 +44,39 @@ describe('parseEnv', () => {
       RIDER_LOCATION_CLEANUP_INTERVAL_SECONDS: 30,
       RIDER_LOCATION_CLEANUP_BATCH_SIZE: 500,
       REDIS_KEY_PREFIX: 'tomato-live',
+      DISPATCH_WORKER_CONCURRENCY: 5,
+      DISPATCH_RECONCILE_INTERVAL_MS: 1_000,
+      DISPATCH_RECONCILE_BATCH_SIZE: 500,
+      DISPATCH_JOB_ATTEMPTS: 3,
+      DISPATCH_JOB_BACKOFF_MS: 500,
     });
+  });
+
+  it('validates dispatch worker, reconciliation, and job retry bounds', () => {
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_WORKER_CONCURRENCY: '0' })).toThrow(
+      /DISPATCH_WORKER_CONCURRENCY/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_WORKER_CONCURRENCY: '-1' })).toThrow(
+      /DISPATCH_WORKER_CONCURRENCY/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_WORKER_CONCURRENCY: '2.5' })).toThrow(
+      /DISPATCH_WORKER_CONCURRENCY/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_WORKER_CONCURRENCY: '101' })).toThrow(
+      /DISPATCH_WORKER_CONCURRENCY/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_RECONCILE_INTERVAL_MS: '10' })).toThrow(
+      /DISPATCH_RECONCILE_INTERVAL_MS/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_RECONCILE_BATCH_SIZE: '5000' })).toThrow(
+      /DISPATCH_RECONCILE_BATCH_SIZE/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_JOB_ATTEMPTS: '0' })).toThrow(
+      /DISPATCH_JOB_ATTEMPTS/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DISPATCH_JOB_BACKOFF_MS: 'abc' })).toThrow(
+      /DISPATCH_JOB_BACKOFF_MS/,
+    );
   });
 
   it('validates rider location and Redis key prefix configuration', () => {
