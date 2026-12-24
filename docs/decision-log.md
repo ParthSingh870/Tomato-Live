@@ -231,3 +231,8 @@
 
 - **Decision**: Map PostgreSQL `55P03` (lock timeout), `57014` (`statement timeout` / `lock timeout`), Prisma `P2024` (pool timeout), and confirmed `P2028` transaction/acquisition timeouts to HTTP `503 DATABASE_CONTENTION` (while leaving non-timeout `P2028` errors unmasked as `500`), set `SET LOCAL lock_timeout = '2000ms'` inside `acceptOfferForRider`, and restrict acceptance retries to `40P01` and `40001` (excluding `55P03`).
 - **Reason**: Prevents lock-wait amplification (`3 * 2000ms`), surfaces temporary database contention cleanly as `503` while preserving `409 OFFER_EXPIRED` for genuine deadline expirations, and ensures both `GET /offers` and `POST /accept` handle transient DB timeouts consistently.
+
+## Phase 7D — PostgreSQL Pool Sizing Under Burst Load & Real-Time Simulator
+
+- **PostgreSQL Pool Sizing (`src/config/env.ts`, `src/infrastructure/database/prisma.ts`)**: Added validated `DATABASE_POOL_MAX` (`1–50`, default `10`) replacing hardcoded pool sizes. Simulator children initially ran at `DATABASE_POOL_MAX=20` and hit 4 `503 DATABASE_CONTENTION` responses during Scenario C's 200-rider post-saturation wake burst (`296/300`); raising simulator child pools to `DATABASE_POOL_MAX=25` (`3 * 25 + 2 = 77` max connections vs PostgreSQL 16 `max_connections = 100`, reserving `23` headroom) cleared Scenario C (`300/300` delivered, `0` 5xx).
+- **Reason**: Preserves all business invariants, lock timeouts (`2000ms`), and `503` contention mapping while keeping default production pools conservative (`10`) and allowing environment-tuned scaling.

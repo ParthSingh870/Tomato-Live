@@ -25,6 +25,7 @@
     "verify:locations": "tsx scripts/verify-rider-locations.ts",
     "verify:dispatch": "tsx scripts/verify-dispatch-e2e.ts",
     "verify:offers": "tsx scripts/verify-rider-offers.ts",
+    "simulate": "tsx scripts/simulate-dispatch.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",

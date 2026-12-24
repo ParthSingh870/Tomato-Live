@@ -26,6 +26,7 @@ describe('parseEnv', () => {
       LOG_LEVEL: 'info',
       POSTGRES_HOST: '127.0.0.1',
       POSTGRES_PORT: 5433,
+      DATABASE_POOL_MAX: 10,
       REDIS_HOST: '127.0.0.1',
       REDIS_PORT: 6380,
       JWT_ISSUER: 'tomato-live',
@@ -81,6 +82,19 @@ describe('parseEnv', () => {
     );
     expect(() => parseEnv({ ...validBaseEnv, DISPATCH_JOB_BACKOFF_MS: 'abc' })).toThrow(
       /DISPATCH_JOB_BACKOFF_MS/,
+    );
+    expect(parseEnv({ ...validBaseEnv, DATABASE_POOL_MAX: '20' }).DATABASE_POOL_MAX).toBe(20);
+    expect(() => parseEnv({ ...validBaseEnv, DATABASE_POOL_MAX: '0' })).toThrow(
+      /DATABASE_POOL_MAX/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DATABASE_POOL_MAX: '51' })).toThrow(
+      /DATABASE_POOL_MAX/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DATABASE_POOL_MAX: '-1' })).toThrow(
+      /DATABASE_POOL_MAX/,
+    );
+    expect(() => parseEnv({ ...validBaseEnv, DATABASE_POOL_MAX: '2.5' })).toThrow(
+      /DATABASE_POOL_MAX/,
     );
   });
 

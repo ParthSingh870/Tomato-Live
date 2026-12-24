@@ -13,12 +13,13 @@ let singletonBundle: PrismaClientBundle | null = null;
 
 export function createPrismaClient(
   connectionString: string = env.DATABASE_URL,
+  poolMax: number = env.DATABASE_POOL_MAX,
 ): PrismaClientBundle {
   const pool = new Pool({
     connectionString,
-    max: 10,
+    max: poolMax,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 3_000,
+    connectionTimeoutMillis: 5_000,
     statement_timeout: 5_000,
   });
 

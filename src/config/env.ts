@@ -93,6 +93,7 @@ const envSchema = z.object({
   POSTGRES_HOST: z.string().trim().min(1, 'POSTGRES_HOST cannot be empty').default('127.0.0.1'),
   POSTGRES_PORT: intRangeField('POSTGRES_PORT', 5433, 1, 65535),
   DATABASE_URL: urlWithProtocols('DATABASE_URL', ['postgresql:', 'postgres:']),
+  DATABASE_POOL_MAX: intRangeField('DATABASE_POOL_MAX', 10, 1, 50),
 
   REDIS_HOST: z.string().trim().min(1, 'REDIS_HOST cannot be empty').default('127.0.0.1'),
   REDIS_PORT: intRangeField('REDIS_PORT', 6380, 1, 65535),
@@ -201,6 +202,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
     POSTGRES_HOST: rawEnv['POSTGRES_HOST'],
     POSTGRES_PORT: rawEnv['POSTGRES_PORT'],
     DATABASE_URL: rawEnv['DATABASE_URL'],
+    DATABASE_POOL_MAX: rawEnv['DATABASE_POOL_MAX'],
     REDIS_HOST: rawEnv['REDIS_HOST'],
     REDIS_PORT: rawEnv['REDIS_PORT'],
     REDIS_PASSWORD: rawEnv['REDIS_PASSWORD'],
