@@ -53,14 +53,18 @@ export function computeRetryDelayMs(
 
 const TRANSIENT_PG_SQLSTATES = new Set(['40P01', '40001', '55P03']);
 
-export function isTransientPgContentionError(err: unknown): boolean {
+export function isTransientPgContentionError(
+  err: unknown,
+  sqlStates: ReadonlySet<string> = TRANSIENT_PG_SQLSTATES,
+): boolean {
   const pg = extractPgError(err);
-  return pg.sqlState !== undefined && TRANSIENT_PG_SQLSTATES.has(pg.sqlState);
+  return pg.sqlState !== undefined && sqlStates.has(pg.sqlState);
 }
 
 export async function withPgContentionRetry<T>(
   operation: () => Promise<T>,
   maxAttempts = 3,
+  sqlStates: ReadonlySet<string> = TRANSIENT_PG_SQLSTATES,
 ): Promise<T> {
   let attempt = 0;
   for (;;) {
@@ -68,7 +72,7 @@ export async function withPgContentionRetry<T>(
     try {
       return await operation();
     } catch (err) {
-      if (attempt >= maxAttempts || !isTransientPgContentionError(err)) {
+      if (attempt >= maxAttempts || !isTransientPgContentionError(err, sqlStates)) {
         throw err;
       }
       const backoffMs = 15 * attempt + randomInt(0, 35);

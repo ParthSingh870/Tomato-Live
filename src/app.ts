@@ -20,8 +20,7 @@ import type { PaymentControllerOptions } from './modules/payments/payment.contro
 import { createPaymentRouter } from './modules/payments/payment.routes.js';
 import type { RestaurantControllerOptions } from './modules/restaurants/restaurant.controller.js';
 import { createRestaurantRouter } from './modules/restaurants/restaurant.routes.js';
-import type { RiderControllerOptions } from './modules/riders/rider.controller.js';
-import { createRiderRouter } from './modules/riders/rider.routes.js';
+import { createRiderRouter, type RiderRouterOptions } from './modules/riders/rider.routes.js';
 
 export interface CreateAppOptions {
   logger?: Logger;
@@ -33,7 +32,7 @@ export interface CreateAppOptions {
   restaurantOptions?: RestaurantControllerOptions;
   orderOptions?: OrderControllerOptions;
   paymentOptions?: PaymentControllerOptions;
-  riderOptions?: RiderControllerOptions;
+  riderOptions?: Omit<RiderRouterOptions, 'authOptions'>;
   registerTestRoutes?: (app: Express) => void;
 }
 

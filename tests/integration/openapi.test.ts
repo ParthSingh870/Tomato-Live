@@ -66,6 +66,8 @@ describe('OpenAPI documentation endpoints', () => {
         '/api/orders/{id}/status',
         '/api/payments/webhook',
         '/api/riders/{id}/location',
+        '/api/riders/{id}/offers',
+        '/api/riders/{id}/offers/{offerId}/accept',
       ]),
     );
 
@@ -84,6 +86,24 @@ describe('OpenAPI documentation endpoints', () => {
     ).toBe(true);
     expect(Object.keys(riderLocOp.responses)).toEqual(
       expect.arrayContaining(['200', '400', '401', '403', '503']),
+    );
+
+    const riderOffersOp = (
+      doc.paths['/api/riders/{id}/offers'] as {
+        get: { responses: Record<string, unknown> };
+      }
+    ).get;
+    expect(Object.keys(riderOffersOp.responses)).toEqual(
+      expect.arrayContaining(['200', '400', '401', '403', '503']),
+    );
+
+    const riderAcceptOp = (
+      doc.paths['/api/riders/{id}/offers/{offerId}/accept'] as {
+        post: { responses: Record<string, unknown> };
+      }
+    ).post;
+    expect(Object.keys(riderAcceptOp.responses)).toEqual(
+      expect.arrayContaining(['200', '400', '401', '403', '404', '409', '503']),
     );
 
     const riderLocSchema = (

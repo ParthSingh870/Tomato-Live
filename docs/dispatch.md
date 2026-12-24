@@ -93,7 +93,7 @@ flowchart LR
   - Synthetic rider coordinates on localhost Docker vs real mobile GPS clients (pending)
   - Controlled fault injection (`faultHooks` in unit/integration tests) vs real-time 30s expiration (`verify:dispatch`: `assertionsPassed=21`, `scheduledDeadlineDurationMs=30000`, `endToEndDurationMs=30755`)
   - Recovery Scenario C (real worker+reconciler stop -> expiry while offline -> startup reconciliation recovery) vs Scenario D (service-level replay/idempotency verification; OS-level process kill crash testing remains scoped for Phase 7D).
-  - Phase 7C rider offer acceptance/rejection endpoints are not yet implemented.
+  - Rider offer discovery (`GET /api/riders/:id/offers`) and atomic acceptance (`POST /api/riders/:id/offers/:offerId/accept`) are implemented in Phase 7C/7C.1 (see [docs/rider-offers.md](docs/rider-offers.md)); no public rider offer-rejection endpoint is exposed yet, and the 300-order simulator (Phase 7D), SSE tracking (Phase 8), and AI support remain planned.
 
 ## 6. Windows CMD Commands
 

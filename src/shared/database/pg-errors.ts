@@ -80,9 +80,47 @@ export function extractPgError(err: unknown): PgErrorDetails {
   return {};
 }
 
+function extractPrismaError(err: unknown): { code?: string; message?: string } {
+  let current: unknown = err;
+  for (let depth = 0; depth < 6 && current !== null && current !== undefined; depth += 1) {
+    const rec = asRecord(current);
+    if (!rec) break;
+    const rawCode = rec['code'];
+    if (typeof rawCode === 'string' && /^P\d{4}$/.test(rawCode)) {
+      const message = typeof rec['message'] === 'string' ? rec['message'] : undefined;
+      return {
+        code: rawCode,
+        ...(message ? { message } : {}),
+      };
+    }
+    current = rec['cause'];
+  }
+  return {};
+}
+
+function isConfirmedTransactionTimeoutMessage(message?: string): boolean {
+  if (!message) return false;
+  return /timed out|timeout|unable to start a transaction|transaction.*expired/i.test(message);
+}
+
 export function mapDatabaseError(err: unknown): AppError | null {
   const pg = extractPgError(err);
   if (!pg.sqlState) {
+    const prismaErr = extractPrismaError(err);
+    if (prismaErr.code === 'P2024') {
+      return new AppError({
+        statusCode: 503,
+        code: 'DATABASE_CONTENTION',
+        message: 'Database connection pool timed out; please retry',
+      });
+    }
+    if (prismaErr.code === 'P2028' && isConfirmedTransactionTimeoutMessage(prismaErr.message)) {
+      return new AppError({
+        statusCode: 503,
+        code: 'DATABASE_CONTENTION',
+        message: 'Database transaction timed out; please retry',
+      });
+    }
     return null;
   }
 
@@ -176,6 +214,15 @@ export function mapDatabaseError(err: unknown): AppError | null {
         code: 'DATABASE_CONTENTION',
         message: 'Temporary database lock contention; please retry',
       });
+    case '57014':
+      if (pg.message && /statement timeout|lock timeout/i.test(pg.message)) {
+        return new AppError({
+          statusCode: 503,
+          code: 'DATABASE_CONTENTION',
+          message: 'Database statement timed out; please retry',
+        });
+      }
+      return null;
     default:
       return null;
   }

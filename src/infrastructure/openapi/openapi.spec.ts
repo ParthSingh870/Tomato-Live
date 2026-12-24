@@ -19,6 +19,11 @@ import {
 } from '../../modules/payments/payment.schemas.js';
 import { restaurantMenuResponseSchema } from '../../modules/restaurants/restaurant.schemas.js';
 import {
+  acceptOfferBodySchema,
+  acceptOfferResponseSchema,
+  riderPendingOffersResponseSchema,
+} from '../../modules/riders/rider-offer.schemas.js';
+import {
   riderLocationResponseSchema,
   updateRiderLocationBodySchema,
 } from '../../modules/riders/rider.schemas.js';
@@ -73,6 +78,9 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       },
       schemas: {
         ErrorResponse: errorResponseSchema,
+        RiderPendingOffersResponse: zodToOpenApiSchema(riderPendingOffersResponseSchema, 'output'),
+        AcceptOfferRequest: zodToOpenApiSchema(acceptOfferBodySchema, 'input'),
+        AcceptOfferResponse: zodToOpenApiSchema(acceptOfferResponseSchema, 'output'),
         LoginRequest: zodToOpenApiSchema(loginBodySchema, 'input'),
         LoginResponse: zodToOpenApiSchema(loginResponseSchema, 'output'),
         AuthUser: zodToOpenApiSchema(authUserResponseSchema, 'output'),
@@ -634,6 +642,124 @@ export function buildOpenApiDocument(): Record<string, unknown> {
             '403': { $ref: '#/components/responses/ForbiddenError' },
             '503': {
               description: 'Redis location service temporarily unavailable',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/riders/{id}/offers': {
+        get: {
+          tags: ['Riders'],
+          summary: 'List active unexpired pending dispatch offers for the authenticated rider',
+          description:
+            'Authoritative read-only PostgreSQL query returning unexpired PENDING offers for READY orders belonging to the authenticated rider (ordered deterministically by expires_at ASC, offered_at ASC, id ASC). Independent of Redis availability.',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Active pending offers for the rider (empty array when none)',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/RiderPendingOffersResponse' },
+                  example: {
+                    offers: [
+                      {
+                        offer_id: '11111111-1111-4111-8111-111111111111',
+                        order_id: '22222222-2222-4222-8222-222222222222',
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '503': {
+              description:
+                'Temporary database contention or timeout (DATABASE_CONTENTION); safe for the client to retry',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/riders/{id}/offers/{offerId}/accept': {
+        post: {
+          tags: ['Riders'],
+          summary: 'Atomically accept a pending dispatch offer (RIDER self only)',
+          description:
+            'Transitions PENDING -> ACCEPTED atomically under Order -> DispatchOffer -> Rider lock ordering using PostgreSQL clock_timestamp(). Transfers rider reserved -> active_load without consuming an extra capacity slot. Idempotent for ACCEPTED and COMPLETED replays. Accepts empty body or {}. Independent of Redis availability.',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'offerId',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/AcceptOfferRequest' },
+                example: {},
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Offer accepted or idempotent replay of accepted/completed assignment',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/AcceptOfferResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '404': {
+              description: 'Offer not found or belongs to another rider',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '409': {
+              description:
+                'Offer expired (OFFER_EXPIRED — deadline passed, do not retry same offer), no longer active (OFFER_NOT_ACTIVE), or order not ready (ORDER_NOT_DISPATCHABLE)',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '503': {
+              description:
+                'Temporary database lock contention or timeout (DATABASE_CONTENTION — database could not safely complete within the 2000ms wait budget; client may retry if offer is still valid)',
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/ErrorResponse' },
