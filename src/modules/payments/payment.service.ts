@@ -1,6 +1,10 @@
 import type { Logger } from 'pino';
 import { logger as defaultLogger } from '../../config/logger.js';
 import { AppError } from '../../shared/errors/app-error.js';
+import {
+  trackingPublisher as defaultTrackingPublisher,
+  type TrackingPublisher,
+} from '../tracking/tracking.publisher.js';
 import { mapPaymentSuccessResponse } from './payment.mapper.js';
 import {
   PaymentRepository,
@@ -18,17 +22,20 @@ export interface PaymentServiceOptions extends PaymentRepositoryOptions {
   repository?: PaymentRepository;
   logger?: Logger;
   amountUnit?: PaymentAmountUnit;
+  trackingPublisher?: TrackingPublisher;
 }
 
 export class PaymentService {
   private readonly repository: PaymentRepository;
   private readonly logger?: Logger | undefined;
   private readonly amountUnitOverride?: PaymentAmountUnit | undefined;
+  private readonly trackingPublisher: TrackingPublisher;
 
   constructor(options: PaymentServiceOptions = {}) {
     this.repository = options.repository ?? new PaymentRepository(options);
     this.logger = options.logger;
     this.amountUnitOverride = options.amountUnit;
+    this.trackingPublisher = options.trackingPublisher ?? defaultTrackingPublisher;
   }
 
   private getLogger(): Logger {
@@ -70,6 +77,13 @@ export class PaymentService {
           },
           'Payment webhook processed',
         );
+        void this.trackingPublisher.publishOrderEvent({
+          kind: 'order_event',
+          eventType: 'status',
+          orderId: result.orderId,
+          paymentStatus: 'SUCCEEDED',
+          emittedAtMs: Date.now(),
+        });
         return mapPaymentSuccessResponse(result);
 
       case 'DUPLICATE':

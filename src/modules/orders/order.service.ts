@@ -5,6 +5,10 @@ import {
   getSharedDispatchPublisher,
   type DispatchPublisher,
 } from '../dispatch/dispatch.publisher.js';
+import {
+  trackingPublisher as defaultTrackingPublisher,
+  type TrackingPublisher,
+} from '../tracking/tracking.publisher.js';
 import { mapOrderToResponse, type OrderHydratedRecord } from './order.mapper.js';
 import { OrderRepository, type OrderRepositoryOptions } from './order.repository.js';
 import type { OrderResponse, UpdateOrderStatusInput } from './order.schemas.js';
@@ -14,15 +18,18 @@ import { computeOrderRequestHash, normalizeOrderItems } from './order-idempotenc
 export interface OrderServiceOptions extends OrderRepositoryOptions {
   repository?: OrderRepository;
   dispatchPublisher?: DispatchPublisher | null;
+  trackingPublisher?: TrackingPublisher;
 }
 
 export class OrderService {
   private readonly repository: OrderRepository;
   private readonly dispatchPublisherOverride?: DispatchPublisher | null | undefined;
+  private readonly trackingPublisher: TrackingPublisher;
 
   constructor(options: OrderServiceOptions = {}) {
     this.repository = options.repository ?? new OrderRepository(options);
     this.dispatchPublisherOverride = options.dispatchPublisher;
+    this.trackingPublisher = options.trackingPublisher ?? defaultTrackingPublisher;
   }
 
   public async createOrder(
@@ -106,6 +113,17 @@ export class OrderService {
       actor,
     });
     const mapped = mapOrderToResponse(result.order);
+
+    if (!result.isIdempotentRepeat) {
+      void this.trackingPublisher.publishOrderEvent({
+        kind: 'order_event',
+        eventType: 'status',
+        orderId: result.order.id,
+        status: result.order.status,
+        paymentStatus: result.order.paymentStatus,
+        emittedAtMs: Date.now(),
+      });
+    }
 
     if (!result.isIdempotentRepeat && result.order.status === 'READY') {
       const publisher =

@@ -97,6 +97,7 @@ export function createAuthenticateMiddleware(options: AuthenticateOptions = {}) 
         role: user.role,
         displayName: user.displayName,
         jti: claims.jti,
+        expMs: claims.exp * 1000,
       };
       next();
     } catch (err) {

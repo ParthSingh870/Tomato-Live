@@ -516,6 +516,52 @@ export function buildOpenApiDocument(): Record<string, unknown> {
           },
         },
       },
+      '/api/orders/{id}/track': {
+        get: {
+          tags: ['Orders'],
+          summary:
+            'Stream real-time order status, rider location, and dynamic ETA via Server-Sent Events (SSE)',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'Last-Event-ID',
+              in: 'header',
+              required: false,
+              schema: { type: 'string' },
+              description:
+                'Optional reconnect hint; server always responds with an authoritative snapshot',
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'SSE stream (events: snapshot, status, assigned, location, eta, offline, error)',
+              content: {
+                'text/event-stream': {
+                  schema: { type: 'string' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '404': {
+              description: 'Order not found',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
       '/api/payments/webhook': {
         post: {
           tags: ['Payments'],

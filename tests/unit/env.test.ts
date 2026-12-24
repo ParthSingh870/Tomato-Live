@@ -55,6 +55,12 @@ describe('parseEnv', () => {
       DISPATCH_NO_RIDER_RETRY_MS: 2_000,
       DISPATCH_CONTENTION_RETRY_MS: 500,
       DISPATCH_LOCATION_FAILURE_RETRY_MS: 5_000,
+      ETA_ROAD_FACTOR: 1.3,
+      ETA_DEFAULT_SPEED_KMH: 18,
+      ETA_MIN_SPEED_KMH: 8,
+      ETA_MAX_SPEED_KMH: 40,
+      ETA_SPEED_EWMA_ALPHA: 0.3,
+      ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS: 120,
     });
   });
 
@@ -96,6 +102,13 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ ...validBaseEnv, DATABASE_POOL_MAX: '2.5' })).toThrow(
       /DATABASE_POOL_MAX/,
     );
+    expect(() => parseEnv({ ...validBaseEnv, ETA_ROAD_FACTOR: '0' })).toThrow(/ETA_ROAD_FACTOR/);
+    expect(() => parseEnv({ ...validBaseEnv, ETA_SPEED_EWMA_ALPHA: '1.5' })).toThrow(
+      /ETA_SPEED_EWMA_ALPHA/,
+    );
+    expect(() =>
+      parseEnv({ ...validBaseEnv, ETA_MIN_SPEED_KMH: '50', ETA_MAX_SPEED_KMH: '30' }),
+    ).toThrow(/ETA_MIN_SPEED_KMH/);
   });
 
   it('validates rider location and Redis key prefix configuration', () => {

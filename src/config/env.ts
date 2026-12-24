@@ -30,6 +30,41 @@ function intRangeField(fieldName: string, defaultValue: number, min: number, max
     });
 }
 
+function floatRangeField(
+  fieldName: string,
+  defaultValue: number,
+  min: number,
+  max: number,
+  allowMin = false,
+) {
+  return z
+    .string()
+    .optional()
+    .transform((val, ctx) => {
+      if (val === undefined) {
+        return defaultValue;
+      }
+      const trimmed = val.trim();
+      if (trimmed === '') {
+        ctx.addIssue({
+          code: 'custom',
+          message: `${fieldName} must be a valid number`,
+        });
+        return z.NEVER;
+      }
+      const parsed = Number(trimmed);
+      const validMin = allowMin ? parsed >= min : parsed > min;
+      if (!Number.isFinite(parsed) || !validMin || parsed > max) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `${fieldName} must be between ${String(min)} and ${String(max)}`,
+        });
+        return z.NEVER;
+      }
+      return parsed;
+    });
+}
+
 function explicitBooleanField(fieldName: string, defaultValue: boolean) {
   return z
     .string()
@@ -186,6 +221,18 @@ const envSchema = z.object({
     100,
     60_000,
   ),
+
+  ETA_ROAD_FACTOR: floatRangeField('ETA_ROAD_FACTOR', 1.3, 0.5, 5),
+  ETA_DEFAULT_SPEED_KMH: floatRangeField('ETA_DEFAULT_SPEED_KMH', 18, 1, 120),
+  ETA_MIN_SPEED_KMH: floatRangeField('ETA_MIN_SPEED_KMH', 8, 1, 120, true),
+  ETA_MAX_SPEED_KMH: floatRangeField('ETA_MAX_SPEED_KMH', 40, 1, 120, true),
+  ETA_SPEED_EWMA_ALPHA: floatRangeField('ETA_SPEED_EWMA_ALPHA', 0.3, 0, 1),
+  ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS: intRangeField(
+    'ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS',
+    120,
+    0,
+    3_600,
+  ),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -235,6 +282,12 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
     DISPATCH_NO_RIDER_RETRY_MS: rawEnv['DISPATCH_NO_RIDER_RETRY_MS'],
     DISPATCH_CONTENTION_RETRY_MS: rawEnv['DISPATCH_CONTENTION_RETRY_MS'],
     DISPATCH_LOCATION_FAILURE_RETRY_MS: rawEnv['DISPATCH_LOCATION_FAILURE_RETRY_MS'],
+    ETA_ROAD_FACTOR: rawEnv['ETA_ROAD_FACTOR'],
+    ETA_DEFAULT_SPEED_KMH: rawEnv['ETA_DEFAULT_SPEED_KMH'],
+    ETA_MIN_SPEED_KMH: rawEnv['ETA_MIN_SPEED_KMH'],
+    ETA_MAX_SPEED_KMH: rawEnv['ETA_MAX_SPEED_KMH'],
+    ETA_SPEED_EWMA_ALPHA: rawEnv['ETA_SPEED_EWMA_ALPHA'],
+    ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS: rawEnv['ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS'],
   });
 
   if (!result.success) {
@@ -242,6 +295,12 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
       .map((issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`)
       .join('; ');
     throw new Error(`Invalid environment configuration: ${formattedIssues}`);
+  }
+
+  if (result.data.ETA_MIN_SPEED_KMH > result.data.ETA_MAX_SPEED_KMH) {
+    throw new Error(
+      'Invalid environment configuration: ETA_MIN_SPEED_KMH cannot exceed ETA_MAX_SPEED_KMH',
+    );
   }
 
   return result.data;

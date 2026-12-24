@@ -14,8 +14,7 @@ import type { EvaluationControllerOptions } from './modules/evaluation/evaluatio
 import { createEvaluationRouter } from './modules/evaluation/evaluation.routes.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
 import type { ReadinessDependencies } from './modules/health/readiness.service.js';
-import type { OrderControllerOptions } from './modules/orders/order.controller.js';
-import { createOrderRouter } from './modules/orders/order.routes.js';
+import { createOrderRouter, type OrderRouterOptions } from './modules/orders/order.routes.js';
 import type { PaymentControllerOptions } from './modules/payments/payment.controller.js';
 import { createPaymentRouter } from './modules/payments/payment.routes.js';
 import type { RestaurantControllerOptions } from './modules/restaurants/restaurant.controller.js';
@@ -30,7 +29,7 @@ export interface CreateAppOptions {
   authOptions?: AuthenticateOptions;
   evalOptions?: EvaluationControllerOptions;
   restaurantOptions?: RestaurantControllerOptions;
-  orderOptions?: OrderControllerOptions;
+  orderOptions?: Omit<OrderRouterOptions, 'authOptions'>;
   paymentOptions?: PaymentControllerOptions;
   riderOptions?: Omit<RiderRouterOptions, 'authOptions'>;
   registerTestRoutes?: (app: Express) => void;

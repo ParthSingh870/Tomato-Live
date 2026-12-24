@@ -5,6 +5,7 @@ export interface AuthenticatedPrincipal {
   role: UserRole;
   displayName: string;
   jti: string;
+  expMs?: number;
 }
 
 declare module 'express-serve-static-core' {

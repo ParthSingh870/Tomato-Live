@@ -236,3 +236,19 @@
 
 - **PostgreSQL Pool Sizing (`src/config/env.ts`, `src/infrastructure/database/prisma.ts`)**: Added validated `DATABASE_POOL_MAX` (`1–50`, default `10`) replacing hardcoded pool sizes. Simulator children initially ran at `DATABASE_POOL_MAX=20` and hit 4 `503 DATABASE_CONTENTION` responses during Scenario C's 200-rider post-saturation wake burst (`296/300`); raising simulator child pools to `DATABASE_POOL_MAX=25` (`3 * 25 + 2 = 77` max connections vs PostgreSQL 16 `max_connections = 100`, reserving `23` headroom) cleared Scenario C (`300/300` delivered, `0` 5xx).
 - **Reason**: Preserves all business invariants, lock timeouts (`2000ms`), and `503` contention mapping while keeping default production pools conservative (`10`) and allowing environment-tuned scaling.
+
+## Phase 8 — SSE Real-Time Tracking, Shared Redis Pub/Sub & EWMA ETA
+
+- **Shared Subscriber & Registry (`src/modules/tracking/*`)**: Each API process uses 1 shared `TrackingSubscriber` connection (reference-counted channels) and 1 shared `TrackingRegistry` timer sweep instead of per-client Redis or PostgreSQL polling loops.
+- **Snapshot Recovery & Local EWMA Speed**: Every SSE connect/reconnect emits an authoritative PostgreSQL + Redis `snapshot`. EWMA speed state (`EtaSpeedTracker`) is bounded process-locally for active tracked riders (zero extra PG/Redis queries per GPS ping; falls back to `ETA_DEFAULT_SPEED_KMH` on restart or cross-instance reconnect).
+- **Reason**: Prevents connection exhaustion under 300+ concurrent SSE streams, guarantees `PENDING` offer privacy, avoids false offline states during Redis outages, and ensures clean shutdown without hanging HTTP servers.
+
+## 2026-12-24 — Phase 8.1 Tracking Privacy, Ordering, Batching, and Backpressure Hardening
+
+- **Decision**: Enforce terminal rider privacy (`rider: null` and zero Redis reads for `DELIVERED`/`CANCELLED`), use verified `req.user.expMs` instead of manual base64url JWT parsing, batch DB order lookups per unique order (`getOrdersForTrackingBatch`), enforce monotonic `lastAppliedVersion` and `lastRiderLocationMs`, buffer up to 4 critical SSE frames under backpressure, filter stationary ~25m GPS oscillation with a 5-sample straightness/displacement window, and gate `verify:tracking` / `benchmark:tracking` on post-cleanup strict evaluators (`evaluateBenchmarkResult`) with negative-control unit tests.
+- **Reason**: Eliminates post-delivery rider coordinate leakage, removes O(subscribers) redundant DB queries per GPS ping, prevents stale event/GPS regressions and dropped terminal frames, and ensures benchmark reports fail closed on any missing/duplicate/incorrect delivery or cleanup error.
+
+## 2026-12-24 — Phase 8.2 Bounded Terminal Backpressure, Emission-Time JWT Expiry & Offline Sweep Ordering
+
+- **Decision**: Added `TrackingRegistry.closeAfterFlush` (bounded by `slowConsumerTimeoutMs`, releasing Redis subscriptions immediately while flushing queued terminal frames on `drain`), enforced verified `jwtExpMs` checks before initial snapshot, before protected emission, and before draining queued frames, routed offline sweep updates through `applyOrderSnapshotToClient` with GPS timestamp monotonicity, and isolated per-rider benchmark coordinates (`computeRiderSequenceCoords`).
+- **Reason**: Prevents `closeClient()` from clearing queued terminal `DELIVERED`/`CANCELLED` frames during backpressure, blocks protected data emission immediately upon JWT expiration without waiting for the 5s sweep, prevents delayed/offline snapshots from regressing newer live GPS or overwriting terminal states, and proves zero cross-rider coordinate leakage under 300-stream fan-out.

@@ -5,6 +5,7 @@ import { closePrismaClient } from './infrastructure/database/prisma.js';
 import { closeRedisClient } from './infrastructure/redis/redis-client.js';
 import { closeSharedDispatchPublisher } from './modules/dispatch/dispatch.publisher.js';
 import { startRiderLocationCleanupLifecycle } from './modules/riders/rider-cleanup.lifecycle.js';
+import { trackingService } from './modules/tracking/tracking.service.js';
 
 export interface GracefulShutdownOptions {
   closeServer: () => Promise<void>;
@@ -70,13 +71,18 @@ if (env.NODE_ENV !== 'test') {
     closeServer: () =>
       new Promise<void>((resolve, reject) => {
         cleanupLifecycle.stop();
-        server.close((err) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-          resolve();
-        });
+        void trackingService
+          .shutdown()
+          .catch(() => undefined)
+          .finally(() => {
+            server.close((err) => {
+              if (err) {
+                reject(err);
+                return;
+              }
+              resolve();
+            });
+          });
       }),
     closeDatabase: closePrismaClient,
     closeRedis: async () => {
