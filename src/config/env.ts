@@ -108,23 +108,41 @@ function urlWithProtocols(fieldName: string, allowedProtocols: string[]) {
     );
 }
 
+function optionalNonEmptyString(fieldName: string) {
+  return z
+    .string()
+    .optional()
+    .transform((val, ctx) => {
+      if (val === undefined) {
+        return undefined;
+      }
+      const trimmed = val.trim();
+      if (trimmed.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `${fieldName} cannot be empty when provided`,
+        });
+        return z.NEVER;
+      }
+      return trimmed;
+    });
+}
+
+const KNOWN_PLACEHOLDER_SECRET_RE =
+  /replace_with|change_me|changeme|placeholder|example_secret|your_secret|dev_secret|local_secret|test_only_/i;
+
+function isWeakOrPlaceholderSecret(secret: string): boolean {
+  return KNOWN_PLACEHOLDER_SECRET_RE.test(secret) || /^(.)\1+$/.test(secret);
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: intRangeField('PORT', 3001, 1, 65535),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 
-  POSTGRES_USER: z
-    .string({ error: 'POSTGRES_USER is required' })
-    .trim()
-    .min(1, 'POSTGRES_USER is required'),
-  POSTGRES_PASSWORD: z
-    .string({ error: 'POSTGRES_PASSWORD is required' })
-    .trim()
-    .min(1, 'POSTGRES_PASSWORD is required'),
-  POSTGRES_DB: z
-    .string({ error: 'POSTGRES_DB is required' })
-    .trim()
-    .min(1, 'POSTGRES_DB is required'),
+  POSTGRES_USER: optionalNonEmptyString('POSTGRES_USER'),
+  POSTGRES_PASSWORD: optionalNonEmptyString('POSTGRES_PASSWORD'),
+  POSTGRES_DB: optionalNonEmptyString('POSTGRES_DB'),
   POSTGRES_HOST: z.string().trim().min(1, 'POSTGRES_HOST cannot be empty').default('127.0.0.1'),
   POSTGRES_PORT: intRangeField('POSTGRES_PORT', 5433, 1, 65535),
   DATABASE_URL: urlWithProtocols('DATABASE_URL', ['postgresql:', 'postgres:']),
@@ -132,10 +150,7 @@ const envSchema = z.object({
 
   REDIS_HOST: z.string().trim().min(1, 'REDIS_HOST cannot be empty').default('127.0.0.1'),
   REDIS_PORT: intRangeField('REDIS_PORT', 6380, 1, 65535),
-  REDIS_PASSWORD: z
-    .string({ error: 'REDIS_PASSWORD is required' })
-    .trim()
-    .min(1, 'REDIS_PASSWORD is required'),
+  REDIS_PASSWORD: optionalNonEmptyString('REDIS_PASSWORD'),
   REDIS_URL: urlWithProtocols('REDIS_URL', ['redis:', 'rediss:']),
 
   JWT_SECRET: z
@@ -325,6 +340,19 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
     throw new Error(
       'Invalid environment configuration: ETA_MIN_SPEED_KMH cannot exceed ETA_MAX_SPEED_KMH',
     );
+  }
+
+  if (result.data.NODE_ENV === 'production') {
+    if (isWeakOrPlaceholderSecret(result.data.JWT_SECRET)) {
+      throw new Error(
+        'Invalid environment configuration: JWT_SECRET must not use a placeholder or repeated-character secret in production',
+      );
+    }
+    if (isWeakOrPlaceholderSecret(result.data.PAYMENT_WEBHOOK_SECRET)) {
+      throw new Error(
+        'Invalid environment configuration: PAYMENT_WEBHOOK_SECRET must not use a placeholder or repeated-character secret in production',
+      );
+    }
   }
 
   return result.data;

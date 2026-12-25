@@ -28,6 +28,7 @@
     "verify:tracking": "tsx scripts/verify-tracking.ts",
     "verify:gemini": "tsx scripts/verify-gemini.ts",
     "verify:ai-support": "tsx scripts/verify-ai-support.ts",
+    "verify:prod-containers": "tsx scripts/verify-production-containers.ts",
     "benchmark:tracking": "tsx scripts/benchmark-tracking.ts",
     "simulate": "tsx scripts/simulate-dispatch.ts",
     "typecheck": "tsc --noEmit",
@@ -59,6 +60,7 @@
     "jose": "^6.3.1",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
+    "prisma": "^7.10.1",
     "swagger-ui-express": "^5.0.1",
     "zod": "^4.6.7"
   },
@@ -73,7 +75,6 @@
     "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "prettier": "^3.10.3",
-    "prisma": "^7.10.1",
     "supertest": "^7.3.2",
     "tsx": "^4.23.16",
     "typescript": "^5.8.3",

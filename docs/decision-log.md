@@ -277,3 +277,8 @@
 
 - **Decision**: Separated `PROVIDER_TIMEOUT` from `PROVIDER_QUOTA_EXHAUSTED` / `PROVIDER_RATE_LIMITED` in `classifyProviderError`, removed expected-facts fallback substitution in `verify-ai-support.ts`, added independent PostgreSQL `db_facts` verification and `accounting_valid` checks, and added opt-in `--scenarios AI4,AI5,AI6` targeted recovery mode with `evaluateRecoveryVerification`.
 - **Reason**: Prevents timeouts from falsely halting independent scenarios as quota exhaustion, ensures missing/malformed HTTP `facts` cannot pass via expected defaults, and allows targeted recovery runs without weakening the original 6-scenario gate or overwriting historical artifacts.
+
+## Phase 10B — Production Packaging, Cloud Env Compatibility & Container Verification
+
+- **Decision**: Made Compose-only `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `REDIS_PASSWORD` optional in `env.ts`, added production placeholder-secret rejection, moved `prisma` to `dependencies` so `prisma.config.ts` and `prisma migrate deploy` run offline in `npm ci --omit=dev` containers, and added a multi-stage non-root `Dockerfile` + `compose.production-test.yaml` + `scripts/verify-production-containers.ts`.
+- **Reason**: Managed Railway PostgreSQL/Redis inject `DATABASE_URL` and `REDIS_URL` without separate `POSTGRES_*` / `REDIS_PASSWORD` vars, and `prisma.config.ts` imports `prisma/config` at migration time without network downloads.

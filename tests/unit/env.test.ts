@@ -11,8 +11,8 @@ const validBaseEnv = {
   DATABASE_URL: 'postgresql://tomato_user:local_pg_password@127.0.0.1:5433/tomato_live',
   REDIS_PASSWORD: 'local_redis_password',
   REDIS_URL: 'redis://:local_redis_password@127.0.0.1:6380',
-  JWT_SECRET: 'test_only_jwt_secret_minimum_32_characters_long_123456',
-  PAYMENT_WEBHOOK_SECRET: 'test_only_payment_webhook_secret',
+  JWT_SECRET: '0123456789abcdef0123456789abcdef_prod_safe_secret',
+  PAYMENT_WEBHOOK_SECRET: 'whsec_live_9876543210fedcba9876543210',
 };
 
 describe('parseEnv', () => {
@@ -228,6 +228,48 @@ describe('parseEnv', () => {
     );
     expect(() => parseEnv({ ...validBaseEnv, POSTGRES_DB: '' })).toThrow(/POSTGRES_DB/);
     expect(() => parseEnv({ ...validBaseEnv, REDIS_PASSWORD: '' })).toThrow(/REDIS_PASSWORD/);
+  });
+
+  it('supports cloud URL-only config with encoded credentials and rejects placeholder production secrets', () => {
+    const cloudEnv = parseEnv({
+      NODE_ENV: 'production',
+      PORT: '8080',
+      DATABASE_URL:
+        'postgresql://railway_user:p%40ss%3Aword%2F123@postgres.railway.internal:5432/railway?sslmode=require',
+      REDIS_URL: 'rediss://default:r%40dis%23pass@redis.railway.internal:6379',
+      JWT_SECRET: 'prod_jwt_signing_key_9f8e7d6c5b4a3210fedcba9876543210',
+      PAYMENT_WEBHOOK_SECRET: 'prod_webhook_hmac_key_1234567890abcdef',
+    });
+
+    expect(cloudEnv.NODE_ENV).toBe('production');
+    expect(cloudEnv.PORT).toBe(8080);
+    expect(cloudEnv.POSTGRES_USER).toBeUndefined();
+    expect(cloudEnv.REDIS_PASSWORD).toBeUndefined();
+    expect(cloudEnv.ENABLE_EVAL_ACTORS).toBe(false);
+
+    expect(() =>
+      parseEnv({
+        ...validBaseEnv,
+        NODE_ENV: 'production',
+        JWT_SECRET: 'replace_with_a_32_character_random_secret_value',
+      }),
+    ).toThrow(/JWT_SECRET/);
+
+    expect(() =>
+      parseEnv({
+        ...validBaseEnv,
+        NODE_ENV: 'production',
+        PAYMENT_WEBHOOK_SECRET: 'change_me_webhook_secret',
+      }),
+    ).toThrow(/PAYMENT_WEBHOOK_SECRET/);
+
+    expect(() =>
+      parseEnv({
+        ...validBaseEnv,
+        NODE_ENV: 'production',
+        JWT_SECRET: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      }),
+    ).toThrow(/JWT_SECRET/);
   });
 
   it('preserves existing process.env precedence when loading .env file', () => {

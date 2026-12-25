@@ -57,9 +57,10 @@ if (env.NODE_ENV !== 'test') {
   const app = createApp();
   const cleanupLifecycle = startRiderLocationCleanupLifecycle();
 
-  const server = app.listen(env.PORT, () => {
+  const server = app.listen(env.PORT, '0.0.0.0', () => {
     logger.info(
       {
+        host: '0.0.0.0',
         port: env.PORT,
         environment: env.NODE_ENV,
       },

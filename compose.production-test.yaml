@@ -1,0 +1,106 @@
+name: tomato-live-prodtest
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tomato-live-prodtest-postgres
+    environment:
+      POSTGRES_USER: ${PRODTEST_PG_USER:-prodtest_user}
+      POSTGRES_PASSWORD: ${PRODTEST_PG_PASSWORD:-prodtest_pg_pass_98765}
+      POSTGRES_DB: ${PRODTEST_PG_DB:-tomato_live_prodtest}
+    volumes:
+      - tomato_live_prodtest_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${PRODTEST_PG_USER:-prodtest_user} -d ${PRODTEST_PG_DB:-tomato_live_prodtest}',
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: tomato-live-prodtest-redis
+    command:
+      - redis-server
+      - --appendonly
+      - 'yes'
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${PRODTEST_REDIS_PASSWORD:-prodtest_redis_pass_98765}
+    volumes:
+      - tomato_live_prodtest_redis_data:/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'REDISCLI_AUTH=${PRODTEST_REDIS_PASSWORD:-prodtest_redis_pass_98765} redis-cli ping | grep -q PONG',
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tomato-live-prod:local
+    container_name: tomato-live-prodtest-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${PRODTEST_API_PORT:-3101}:${PORT:-3001}'
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-3001}
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://${PRODTEST_PG_USER:-prodtest_user}:${PRODTEST_PG_PASSWORD:-prodtest_pg_pass_98765}@postgres:5432/${PRODTEST_PG_DB:-tomato_live_prodtest}
+      REDIS_URL: redis://:${PRODTEST_REDIS_PASSWORD:-prodtest_redis_pass_98765}@redis:6379
+      JWT_SECRET: ${PRODTEST_JWT_SECRET:-prodtest_ephemeral_jwt_secret_minimum_32_characters_98765}
+      PAYMENT_WEBHOOK_SECRET: ${PRODTEST_WEBHOOK_SECRET:-prodtest_ephemeral_webhook_secret_98765}
+      ENABLE_EVAL_ACTORS: 'true'
+      LLM_PROVIDER: disabled
+      DATABASE_POOL_MAX: '5'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:' + (process.env.PORT || '3001') + '/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  worker:
+    image: tomato-live-prod:local
+    container_name: tomato-live-prodtest-worker
+    command: ['node', 'dist/worker.js']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: info
+      DATABASE_URL: postgresql://${PRODTEST_PG_USER:-prodtest_user}:${PRODTEST_PG_PASSWORD:-prodtest_pg_pass_98765}@postgres:5432/${PRODTEST_PG_DB:-tomato_live_prodtest}
+      REDIS_URL: redis://:${PRODTEST_REDIS_PASSWORD:-prodtest_redis_pass_98765}@redis:6379
+      JWT_SECRET: ${PRODTEST_JWT_SECRET:-prodtest_ephemeral_jwt_secret_minimum_32_characters_98765}
+      PAYMENT_WEBHOOK_SECRET: ${PRODTEST_WEBHOOK_SECRET:-prodtest_ephemeral_webhook_secret_98765}
+      LLM_PROVIDER: disabled
+      DATABASE_POOL_MAX: '5'
+
+volumes:
+  tomato_live_prodtest_pg_data:
+  tomato_live_prodtest_redis_data:
