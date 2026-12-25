@@ -9,7 +9,12 @@ import {
   riderLocationRepository as defaultRiderLocationRepo,
   type RiderLocationRepository,
 } from '../riders/rider-location.repository.js';
-import { calculateDynamicEta, EtaSpeedTracker, getDefaultEtaConfig } from './eta.service.js';
+import {
+  calculateDynamicEta,
+  EtaSpeedTracker,
+  getDefaultEtaConfig,
+  sharedEtaSpeedTracker,
+} from './eta.service.js';
 import { buildOrderTrackingChannel, buildRiderTrackingChannel } from './tracking.publisher.js';
 import {
   formatSseFrame,
@@ -67,7 +72,7 @@ export class TrackingService {
     this.riderLocationRepo = options.riderLocationRepository ?? defaultRiderLocationRepo;
     this.subscriber = options.subscriber ?? new TrackingSubscriber();
     this.registry = options.registry ?? new TrackingRegistry();
-    this.speedTracker = options.speedTracker ?? new EtaSpeedTracker();
+    this.speedTracker = options.speedTracker ?? sharedEtaSpeedTracker;
     this.logger = options.logger ?? defaultLogger;
     this.redisKeyPrefix = options.redisKeyPrefix;
 

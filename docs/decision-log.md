@@ -252,3 +252,28 @@
 
 - **Decision**: Added `TrackingRegistry.closeAfterFlush` (bounded by `slowConsumerTimeoutMs`, releasing Redis subscriptions immediately while flushing queued terminal frames on `drain`), enforced verified `jwtExpMs` checks before initial snapshot, before protected emission, and before draining queued frames, routed offline sweep updates through `applyOrderSnapshotToClient` with GPS timestamp monotonicity, and isolated per-rider benchmark coordinates (`computeRiderSequenceCoords`).
 - **Reason**: Prevents `closeClient()` from clearing queued terminal `DELIVERED`/`CANCELLED` frames during backpressure, blocks protected data emission immediately upon JWT expiration without waiting for the 5s sweep, prevents delayed/offline snapshots from regressing newer live GPS or overwriting terminal states, and proves zero cross-rider coordinate leakage under 300-stream fan-out.
+
+## 2026-12-24 — Phase 9A & 9B Database-Grounded AI Customer Support (`POST /api/support/ask`)
+
+- **Decision**: Integrated `@google/genai@3.12.0` (`gemini-3.1-flash-lite`) with 5 zero-argument server-bound read-only tools, 12000ms bounded provider timeout, full `Content`/`thoughtSignature` preservation, post-LLM `order.version` freshness re-check, deterministic `DelayReason` classification (`support-delay.service.ts`), deterministic DB-grounded fallback (`support-fallback.ts`), and fail-closed Redis per-user rate limiting.
+- **Reason**: Guarantees zero cross-order data leakage, zero database locks held during LLM calls, zero hallucinated statuses/ETAs/refunds, and uninterrupted customer support during Gemini outages or free-tier quota limits.
+
+## 2026-12-24 — Phase 9B.1 Structured Plan Grounding, AbortSignal Cancellation, Shared ETA & Admin Delays
+
+- **Decision**: Replaced regex-only LLM output validation with a 2-to-3-turn native tool + structured JSON plan (`llmStructuredPlanSchema`) and server-controlled factual rendering; added `AbortController` `abortSignal` cancellation; switched to `buildSupportOrderFingerprint` (covering offer acceptance without order version bumps); removed non-existent dispatch event checks in `classifyOrderDelay` (using real offer timestamps & `dispatchRound`/`nextDispatchAt`); shared `sharedEtaSpeedTracker` with `TrackingService`; moved rate limiting to atomic Redis Lua; and added `GET /api/admin/delays` (`ADMIN` only).
+- **Reason**: Eliminates false-acceptance of multilingual hallucinations, cancels timed-out provider calls cleanly, catches mid-flight rider assignments, aligns delay classification with real persisted dispatch tables, and provides operational delay visibility without LLM calls.
+
+## Phase 9B.2 & 9C — Renderer Completeness, Offer Deadline Check, Batched Admin Delays & Live E2E
+
+- **Decision**: Render explicit customer-safe responses for all `factual_sections` (`TIMELINE`, `DELAY`=`NONE`, non-cancelled `REFUND`, terminal `ETA`/`RIDER`), check `latestPendingOffer.expiresAt <= nowMs` and `PICKED_UP` `NEVER_RECEIVED` GPS as `RIDER_GPS_STALE`, batch `getAdminDelays` Redis lookups via `getLatestLocationsBatch`, and verify live `@google/genai` (`gemini-3.1-flash-lite`) Turn 2 (`AUTO` + `tools` + `responseSchema`) compatibility via `scripts/verify-ai-support.ts`.
+- **Reason**: Prevents empty LLM-sourced responses, catches expired pending offers before worker cleanup, avoids N+1 Redis calls on `/api/admin/delays`, and proves live Gemini function calling + grounding end-to-end against compiled processes.
+
+## Phase 9C.1 — Contextual Sanitization, Customer Milestones, Intent Completeness & Strict Verifier
+
+- **Decision**: Replaced the bare address-word regex with contextual address/PIN patterns, deduplicated terminal `DELIVERED`/`CANCELLED` responses, mapped internal `order_events` to customer-friendly milestones, hid raw `delay.evidence` and infra terms from customers, enforced server-intent section completeness with real tool execution, added verification-only Gemini attempt/token instrumentation (`retryOptions: { attempts: 1 }`), and gated live verification via `evaluateAiSupportVerification`.
+- **Reason**: Preserves normal customer questions (`pin point`, `stuck on the road`), eliminates repetitive/internal customer text, prevents irrelevant model plans from qualifying as grounded, and enforces honest live-provider budget and failure reporting.
+
+## Phase 9C.2 — Targeted Live Verification Recovery & Error Classification
+
+- **Decision**: Separated `PROVIDER_TIMEOUT` from `PROVIDER_QUOTA_EXHAUSTED` / `PROVIDER_RATE_LIMITED` in `classifyProviderError`, removed expected-facts fallback substitution in `verify-ai-support.ts`, added independent PostgreSQL `db_facts` verification and `accounting_valid` checks, and added opt-in `--scenarios AI4,AI5,AI6` targeted recovery mode with `evaluateRecoveryVerification`.
+- **Reason**: Prevents timeouts from falsely halting independent scenarios as quota exhaustion, ensures missing/malformed HTTP `facts` cannot pass via expected defaults, and allows targeted recovery runs without weakening the original 6-scenario gate or overwriting historical artifacts.

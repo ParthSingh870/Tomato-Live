@@ -233,6 +233,24 @@ const envSchema = z.object({
     0,
     3_600,
   ),
+
+  LLM_PROVIDER: z.enum(['gemini', 'disabled']).default('gemini'),
+  GEMINI_API_KEY: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      return trimmed && trimmed.length > 0 ? trimmed : undefined;
+    }),
+  GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.1-flash-lite'),
+  AI_SUPPORT_TIMEOUT_MS: intRangeField('AI_SUPPORT_TIMEOUT_MS', 12_000, 1_000, 30_000),
+  AI_SUPPORT_RATE_LIMIT_MAX: intRangeField('AI_SUPPORT_RATE_LIMIT_MAX', 20, 1, 1000),
+  AI_SUPPORT_RATE_LIMIT_WINDOW_SECONDS: intRangeField(
+    'AI_SUPPORT_RATE_LIMIT_WINDOW_SECONDS',
+    60,
+    1,
+    3600,
+  ),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -288,6 +306,12 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): Env {
     ETA_MAX_SPEED_KMH: rawEnv['ETA_MAX_SPEED_KMH'],
     ETA_SPEED_EWMA_ALPHA: rawEnv['ETA_SPEED_EWMA_ALPHA'],
     ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS: rawEnv['ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS'],
+    LLM_PROVIDER: rawEnv['LLM_PROVIDER'],
+    GEMINI_API_KEY: rawEnv['GEMINI_API_KEY'],
+    GEMINI_MODEL: rawEnv['GEMINI_MODEL'],
+    AI_SUPPORT_TIMEOUT_MS: rawEnv['AI_SUPPORT_TIMEOUT_MS'],
+    AI_SUPPORT_RATE_LIMIT_MAX: rawEnv['AI_SUPPORT_RATE_LIMIT_MAX'],
+    AI_SUPPORT_RATE_LIMIT_WINDOW_SECONDS: rawEnv['AI_SUPPORT_RATE_LIMIT_WINDOW_SECONDS'],
   });
 
   if (!result.success) {

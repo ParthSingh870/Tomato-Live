@@ -61,6 +61,12 @@ describe('parseEnv', () => {
       ETA_MAX_SPEED_KMH: 40,
       ETA_SPEED_EWMA_ALPHA: 0.3,
       ETA_DEFAULT_ASSIGNMENT_WAIT_SECONDS: 120,
+      LLM_PROVIDER: 'gemini',
+      GEMINI_API_KEY: undefined,
+      GEMINI_MODEL: 'gemini-3.1-flash-lite',
+      AI_SUPPORT_TIMEOUT_MS: 12_000,
+      AI_SUPPORT_RATE_LIMIT_MAX: 20,
+      AI_SUPPORT_RATE_LIMIT_WINDOW_SECONDS: 60,
     });
   });
 

@@ -385,3 +385,5 @@ export function calculateDynamicEta(
     method: 'PREP_PLUS_DISTANCE',
   };
 }
+
+export const sharedEtaSpeedTracker = new EtaSpeedTracker();

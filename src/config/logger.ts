@@ -25,6 +25,7 @@ export const REDACTED_PATHS = [
   'DATABASE_URL',
   'TEST_DATABASE_URL',
   'JWT_SECRET',
+  'GEMINI_API_KEY',
   'PAYMENT_WEBHOOK_SECRET',
   'webhookSecret',
   'signature',

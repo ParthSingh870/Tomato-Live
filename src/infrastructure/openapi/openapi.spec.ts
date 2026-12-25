@@ -27,6 +27,11 @@ import {
   riderLocationResponseSchema,
   updateRiderLocationBodySchema,
 } from '../../modules/riders/rider.schemas.js';
+import {
+  adminDelaysResponseSchema,
+  supportAskRequestSchema,
+  supportAskResponseSchema,
+} from '../../modules/support/support.schemas.js';
 
 function zodToOpenApiSchema(
   schema: z.ZodType,
@@ -98,6 +103,9 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         },
         UpdateOrderStatusRequest: zodToOpenApiSchema(updateOrderStatusBodySchema, 'input'),
         OrderResponse: zodToOpenApiSchema(orderResponseSchema, 'output'),
+        SupportAskRequest: zodToOpenApiSchema(supportAskRequestSchema, 'input'),
+        SupportAskResponse: zodToOpenApiSchema(supportAskResponseSchema, 'output'),
+        AdminDelaysResponse: zodToOpenApiSchema(adminDelaysResponseSchema, 'output'),
         PaymentWebhookRequest: zodToOpenApiSchema(paymentWebhookBodySchema, 'input'),
         PaymentWebhookResponse: zodToOpenApiSchema(paymentWebhookResponseSchema, 'output'),
         RiderLocationRequest: {
@@ -812,6 +820,93 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                 },
               },
             },
+          },
+        },
+      },
+      '/api/support/ask': {
+        post: {
+          tags: ['Support'],
+          summary: 'Ask AI customer support about an authorized order',
+          description:
+            'Authenticates CUSTOMER owner or ADMIN before retrieving order context or calling Gemini. Executes read-only server-bound tools (getOrderStatus, getRiderLocation, getEstimatedArrival, getOrderTimeline, getDelayReason), validates grounding against authoritative DB/Redis facts, and falls back deterministically if Gemini is disabled, rate-limited, timed out, or ungrounded.',
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/SupportAskRequest' },
+                example: {
+                  order_id: '00000000-0000-4000-8000-000000000001',
+                  question: 'Where is my order and why is it delayed?',
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Database-grounded support response (from LLM or deterministic fallback)',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/SupportAskResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
+            '404': {
+              description: 'Order not found',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+            '429': {
+              description: 'Per-user support rate limit exceeded',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ErrorResponse' },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/api/admin/delays': {
+        get: {
+          tags: ['Admin'],
+          summary: 'List active orders with deterministic delay classifications (ADMIN only)',
+          description:
+            'Read-only bounded paginated view of active orders and their deterministic DelayReason classifications. counts_by_reason reflects page-level counts. Never calls Gemini or mutates orders.',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'page',
+              in: 'query',
+              required: false,
+              schema: { type: 'integer', minimum: 1, default: 1 },
+            },
+            {
+              name: 'page_size',
+              in: 'query',
+              required: false,
+              schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Paginated active orders with deterministic delay classifications',
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/AdminDelaysResponse' },
+                },
+              },
+            },
+            '400': { $ref: '#/components/responses/ValidationError' },
+            '401': { $ref: '#/components/responses/UnauthorizedError' },
+            '403': { $ref: '#/components/responses/ForbiddenError' },
           },
         },
       },

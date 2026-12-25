@@ -20,6 +20,11 @@ import { createPaymentRouter } from './modules/payments/payment.routes.js';
 import type { RestaurantControllerOptions } from './modules/restaurants/restaurant.controller.js';
 import { createRestaurantRouter } from './modules/restaurants/restaurant.routes.js';
 import { createRiderRouter, type RiderRouterOptions } from './modules/riders/rider.routes.js';
+import {
+  createAdminRouter,
+  createSupportRouter,
+  type SupportRouterOptions,
+} from './modules/support/support.routes.js';
 
 export interface CreateAppOptions {
   logger?: Logger;
@@ -32,6 +37,7 @@ export interface CreateAppOptions {
   orderOptions?: Omit<OrderRouterOptions, 'authOptions'>;
   paymentOptions?: PaymentControllerOptions;
   riderOptions?: Omit<RiderRouterOptions, 'authOptions'>;
+  supportOptions?: Omit<SupportRouterOptions, 'authOptions'>;
   registerTestRoutes?: (app: Express) => void;
 }
 
@@ -81,6 +87,20 @@ export function createApp(options: CreateAppOptions = {}): Express {
     createRiderRouter({
       ...(options.authOptions ? { authOptions: options.authOptions } : {}),
       ...options.riderOptions,
+    }),
+  );
+  app.use(
+    '/api/support',
+    createSupportRouter({
+      ...(options.authOptions ? { authOptions: options.authOptions } : {}),
+      ...options.supportOptions,
+    }),
+  );
+  app.use(
+    '/api/admin',
+    createAdminRouter({
+      ...(options.authOptions ? { authOptions: options.authOptions } : {}),
+      ...options.supportOptions,
     }),
   );
 
