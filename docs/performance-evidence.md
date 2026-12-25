@@ -59,3 +59,17 @@ All metrics below are taken directly from recorded local and production verifica
 - **Full Automated Test Suite (`npm test`):** **`39/39` files, `384/384` tests PASSED** on the Phase 9D.1 support implementation against isolated `tomato_live_test` and Redis.
 - **Latest Verifier & Client Targeted Unit Tests:** **`2/2` files, `12/12` tests PASSED** (`ai-support-verifier-evaluator.test.ts` + `support-gemini-client.test.ts`).
 - **Local G2 Simulator (`npm run simulate -- --scenario A`):** **`200/200` deliveries**, `100` moving riders, `0` double assignments, `0` capacity violations, `0` counter mismatches ([scenario-a-seed20261224-2026-12-24T11-11-39-348Z.json](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/tmp/simulation/scenario-a-seed20261224-2026-12-24T11-11-39-348Z.json)).
+
+---
+
+## 4. Rate-Limiting Bonus Verification (Phase 12A)
+
+- **Implementation:** Atomic Redis Lua script (`EVALSHA` with `NOSCRIPT` -> `EVAL` fallback) on `POST /api/support/ask` enforcing **`20` requests per `60` seconds** per authenticated user (`${REDIS_KEY_PREFIX}:support:ratelimit:${userId}`).
+- **Production Boundary Evidence ([phase12a_rate_limit_evidence-2026-12-25T16-28-34-403Z.json](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/tmp/phase12a_rate_limit_evidence-2026-12-25T16-28-34-403Z.json)):**
+  - Request `#1`: HTTP **`200`**, `source: "llm"`, Redis counter `1`, `ttl_seconds: 50`.
+  - _Controlled Test Fixture:_ Isolated test-user counter advanced `1 -> 19` via `INCRBY` (`ttl: 42s` preserved) to avoid unnecessary Gemini API quota consumption.
+  - Request `#20` (allowed boundary): HTTP **`200`**, `source: "llm"`, Redis counter `20`, `ttl_seconds: 32`.
+  - Request `#21` (beyond boundary): HTTP **`429`**, `error_code: "RATE_LIMIT_EXCEEDED"`, `e2e_latency_ms: 471 ms`, Redis counter `21`, `ttl_seconds: 25` (expired naturally).
+  - **Zero Gemini Invocation on Reject:** `support_logs_created_count: 2` (Requests `#1` and `#20` only), confirming rejected Request `#21` terminated in `checkRateLimit` before calling Gemini.
+- **Separate Local Concurrent Rate-Limiting Evidence (`npm run test:support`):**
+  - `tests/integration/support.test.ts` (`D & E`) sent `7` concurrent `POST /api/support/ask` requests with `rateLimitMax = 6` (`1` pre-used): `5` returned HTTP `200` and `2` returned HTTP `429`.
