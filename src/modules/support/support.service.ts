@@ -12,7 +12,11 @@ import {
 } from '../riders/rider-location.repository.js';
 import { EtaSpeedTracker, sharedEtaSpeedTracker } from '../tracking/eta.service.js';
 import { buildDeterministicFallbackAnswer } from './support-fallback.js';
-import { GeminiSupportLlmClient, type SupportLlmClient } from './support-gemini.client.js';
+import {
+  classifyProviderFailure,
+  GeminiSupportLlmClient,
+  type SupportLlmClient,
+} from './support-gemini.client.js';
 import {
   classifySupportIntent,
   getRequiredSectionsForIntent,
@@ -183,6 +187,11 @@ export class SupportService {
     let source: 'llm' | 'fallback' = 'fallback';
     let usedModel: string | null = null;
     let executedToolsCopy: SupportToolCallMetric[] = [];
+    let modelTools: string[] = [];
+    const supplementaryTools: string[] = [];
+    let providerStatus: number | null = null;
+    let providerLatencyMs: number | null = null;
+    let failureCategory: string | null = llmClient ? null : 'LLM_DISABLED';
 
     if (llmClient) {
       const controller = new AbortController();
@@ -192,6 +201,7 @@ export class SupportService {
       timeoutTimer.unref();
 
       let llmResult: { rawPlanJson: string; model: string } | null = null;
+      const tProviderStart = performance.now();
       try {
         llmResult = await Promise.race([
           llmClient.generateAnswer({
@@ -215,21 +225,31 @@ export class SupportService {
             );
           }),
         ]);
+        providerLatencyMs = Math.max(0, Math.round(performance.now() - tProviderStart));
+        providerStatus = 200;
       } catch (err) {
+        providerLatencyMs = Math.max(0, Math.round(performance.now() - tProviderStart));
         if (err instanceof AppError) {
           clearTimeout(timeoutTimer);
           throw err;
         }
+        const classified = classifyProviderFailure(err);
+        providerStatus = classified.http_status;
+        failureCategory = classified.category;
         this.logger.warn(
           {
             order_id: orderId,
             errName: err instanceof Error ? err.name : 'Error',
+            provider_status: providerStatus,
+            provider_latency_ms: providerLatencyMs,
+            failure_category: failureCategory,
           },
           'Gemini support call failed; serving deterministic fallback',
         );
       } finally {
         clearTimeout(timeoutTimer);
         executedToolsCopy = [...factsContext.toolsCalled];
+        modelTools = executedToolsCopy.map((t) => t.name);
       }
 
       // Always refresh authoritative order facts after provider execution (success or failure)
@@ -245,6 +265,7 @@ export class SupportService {
       const stateChanged = freshFingerprint !== initialFingerprint;
 
       if (stateChanged) {
+        failureCategory = failureCategory ?? 'FINGERPRINT_CHANGED';
         activeOrderFacts = freshFacts;
         factsContext = new SupportRequestFactsContext({
           order: activeOrderFacts,
@@ -274,6 +295,7 @@ export class SupportService {
               const reqTool = getRequiredToolForSection(sec);
               if (!factsContext.getExecutedToolNames().has(reqTool)) {
                 await factsContext.executeTool(reqTool, {});
+                supplementaryTools.push(reqTool);
               }
               mergedSections.push(sec);
             }
@@ -294,14 +316,16 @@ export class SupportService {
             source = 'llm';
             usedModel = llmResult.model;
           } else {
+            failureCategory = 'EMPTY_RENDERED_ANSWER';
             this.logger.warn(
-              { order_id: orderId },
+              { order_id: orderId, failure_category: failureCategory },
               'Rendered LLM support answer was empty; falling back to deterministic response',
             );
           }
         } else {
+          failureCategory = 'VALIDATION_REJECTED';
           this.logger.warn(
-            { order_id: orderId, reasons: validation.reasons },
+            { order_id: orderId, reasons: validation.reasons, failure_category: failureCategory },
             'Rejected ungrounded structured LLM plan; falling back to deterministic response',
           );
         }
@@ -327,6 +351,22 @@ export class SupportService {
     }
 
     const latencyMs = Math.max(0, Math.round(performance.now() - tStart));
+
+    this.logger.info(
+      {
+        order_id: activeOrderFacts.orderId,
+        request_id: input.requestId,
+        source,
+        model: usedModel,
+        provider_status: providerStatus,
+        provider_latency_ms: providerLatencyMs,
+        latency_ms: latencyMs,
+        model_tools: modelTools,
+        supplementary_tools: supplementaryTools,
+        failure_category: failureCategory,
+      },
+      'Support inquiry completed',
+    );
 
     try {
       await this.repository.createSupportLog({

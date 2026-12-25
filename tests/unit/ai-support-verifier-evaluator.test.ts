@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyProviderError,
   evaluateAiSupportVerification,
+  evaluateProductionM7Gate,
   evaluateRecoveryVerification,
   type EvaluatedScenarioInput,
   type RecoveryEvaluationInput,
@@ -268,5 +269,106 @@ describe('Phase 9C.1 & 9C.2 pure verification evaluator, classifier & negative c
     const recUnexpected = makeValidRecoveryInput();
     recUnexpected.scenarios.push(makeScenario('AI1'));
     expect(evaluateRecoveryVerification(recUnexpected).status).toBe('FAILED');
+  });
+
+  it('enforces strict Phase 10D.4 M7 gate: passes valid LLM evidence and fails fallback, missing tools, missing model, wrong delay, or cleanup errors', () => {
+    const validLive = makeScenario('where_is_my_order', {
+      facts: {
+        status: 'PICKED_UP',
+        payment_status: 'SUCCEEDED',
+        refund_status: 'NONE',
+        eta_minutes: 4,
+        delay_reason: 'NONE',
+      },
+      expected_facts: {
+        status: 'PICKED_UP',
+        payment_status: 'SUCCEEDED',
+        refund_status: 'NONE',
+        delay_reason: 'NONE',
+      },
+      db_facts: { status: 'PICKED_UP', payment_status: 'SUCCEEDED', refund_status: 'NONE' },
+    });
+    const validStale = makeScenario('why_is_my_order_late', {
+      tools_called: [
+        { name: 'getOrderStatus', ms: 0 },
+        { name: 'getDelayReason', ms: 1 },
+      ],
+      facts: {
+        status: 'PICKED_UP',
+        payment_status: 'SUCCEEDED',
+        refund_status: 'NONE',
+        eta_minutes: 4,
+        delay_reason: 'RIDER_GPS_STALE',
+      },
+      expected_facts: {
+        status: 'PICKED_UP',
+        payment_status: 'SUCCEEDED',
+        refund_status: 'NONE',
+        delay_reason: 'RIDER_GPS_STALE',
+      },
+      db_facts: { status: 'PICKED_UP', payment_status: 'SUCCEEDED', refund_status: 'NONE' },
+    });
+
+    expect(
+      evaluateProductionM7Gate({
+        where_is_my_order: validLive,
+        why_is_my_order_late: validStale,
+        db_invariants_passed: true,
+        cleanup_errors: [],
+      }).status,
+    ).toBe('PASSED');
+
+    // Fallback must FAIL
+    expect(
+      evaluateProductionM7Gate({
+        where_is_my_order: { ...validLive, source: 'fallback', model: null, tools_called: [] },
+        why_is_my_order_late: validStale,
+        db_invariants_passed: true,
+        cleanup_errors: [],
+      }).status,
+    ).toBe('FAILED');
+
+    // Missing tools must FAIL even if source=llm
+    expect(
+      evaluateProductionM7Gate({
+        where_is_my_order: { ...validLive, tools_called: [] },
+        why_is_my_order_late: validStale,
+        db_invariants_passed: true,
+        cleanup_errors: [],
+      }).status,
+    ).toBe('FAILED');
+
+    // Missing model must FAIL
+    expect(
+      evaluateProductionM7Gate({
+        where_is_my_order: validLive,
+        why_is_my_order_late: { ...validStale, model: null },
+        db_invariants_passed: true,
+        cleanup_errors: [],
+      }).status,
+    ).toBe('FAILED');
+
+    // Wrong delay classification must FAIL
+    expect(
+      evaluateProductionM7Gate({
+        where_is_my_order: validLive,
+        why_is_my_order_late: {
+          ...validStale,
+          facts: { ...validStale.facts, delay_reason: 'NONE' },
+        },
+        db_invariants_passed: true,
+        cleanup_errors: [],
+      }).status,
+    ).toBe('FAILED');
+
+    // Cleanup failure or DB invariant failure must FAIL
+    expect(
+      evaluateProductionM7Gate({
+        where_is_my_order: validLive,
+        why_is_my_order_late: validStale,
+        db_invariants_passed: false,
+        cleanup_errors: ['non_terminal_orders=1'],
+      }).status,
+    ).toBe('FAILED');
   });
 });

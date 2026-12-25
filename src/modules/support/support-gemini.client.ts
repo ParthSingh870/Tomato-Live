@@ -2,19 +2,27 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import {
   FunctionCallingConfigMode,
-  FunctionResponse,
   GoogleGenAI,
-  Type,
-  type Content,
   type GenerateContentParameters,
   type GenerateContentResponse,
-  type Schema,
 } from '@google/genai';
+import {
+  classifySupportIntent,
+  detectQuestionLanguage,
+  type LlmStructuredPlan,
+} from './support-grounding.js';
 import {
   getSupportToolDeclarations,
   SupportRequestFactsContext,
   SupportToolError,
+  validateToolArgs,
 } from './support-tools.js';
+import type {
+  SupportDelayClassification,
+  SupportFactualSection,
+  SupportOrderFacts,
+  SupportToolName,
+} from './support.types.js';
 
 export type GenerateContentFn = (
   params: GenerateContentParameters,
@@ -38,59 +46,36 @@ export interface SupportLlmClient {
 }
 
 const MAX_TOOL_CALLS_PER_TURN = 5;
-const MAX_GENERATION_REQUESTS = 3;
 
 const SYSTEM_INSTRUCTION =
-  'You are Tomato Live customer support. You MUST call the provided read-only tools first to gather authoritative facts. ' +
-  'On your final turn, output ONLY valid JSON matching the requested schema. ' +
-  'Every factual section must correspond to a tool you executed. ' +
+  'You are Tomato Live customer support. Select and call the read-only tools needed to gather authoritative facts for the customer question. ' +
   'Never invent statuses, payment success, refund completion/timelines, ETAs, traffic/weather causes, rider names, phone numbers, GPS coordinates, or discounts.';
 
-const FINAL_PLAN_RESPONSE_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    intent: {
-      type: Type.STRING,
-      enum: [
-        'ORDER_STATUS',
-        'DELAY_INQUIRY',
-        'PAYMENT_REFUND',
-        'TRACKING_LOCATION',
-        'ETA_INQUIRY',
-        'CANCELLATION',
-      ],
-    },
-    language: {
-      type: Type.STRING,
-      enum: ['en', 'hi', 'hinglish'],
-    },
-    factual_sections: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.STRING,
-        enum: ['STATUS', 'PAYMENT', 'REFUND', 'RIDER', 'ETA', 'DELAY', 'TIMELINE'],
-      },
-    },
-    explanation_category: {
-      type: Type.STRING,
-      enum: [
-        'NORMAL_PROGRESS',
-        'AWAITING_PAYMENT',
-        'PREP_OR_ACCEPTANCE_DELAY',
-        'DISPATCH_DELAY',
-        'RIDER_DELAY',
-        'IN_TRANSIT',
-        'COMPLETED',
-        'CANCELLED',
-        'UNAVAILABLE_INFO',
-      ],
-    },
-    summary_note: {
-      type: Type.STRING,
-    },
-  },
-  required: ['intent', 'language', 'factual_sections', 'explanation_category', 'summary_note'],
+const TOOL_TO_SECTIONS: Record<SupportToolName, SupportFactualSection[]> = {
+  getOrderStatus: ['STATUS', 'PAYMENT', 'REFUND'],
+  getRiderLocation: ['RIDER'],
+  getEstimatedArrival: ['ETA'],
+  getOrderTimeline: ['TIMELINE'],
+  getDelayReason: ['DELAY'],
 };
+
+function deriveExplanationCategory(
+  order: SupportOrderFacts,
+  delay: SupportDelayClassification,
+): LlmStructuredPlan['explanation_category'] {
+  if (order.status === 'CANCELLED') return 'CANCELLED';
+  if (order.status === 'DELIVERED') return 'COMPLETED';
+  if (order.paymentStatus === 'PENDING') return 'AWAITING_PAYMENT';
+  if (delay.delayReason !== 'NONE') {
+    if (order.status === 'PLACED' || order.status === 'ACCEPTED') {
+      return 'PREP_OR_ACCEPTANCE_DELAY';
+    }
+    if (order.status === 'READY') return 'DISPATCH_DELAY';
+    return 'RIDER_DELAY';
+  }
+  if (order.status === 'PICKED_UP') return 'IN_TRANSIT';
+  return 'NORMAL_PROGRESS';
+}
 
 function checkAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
@@ -108,7 +93,7 @@ type VerifyErrorCategory =
   | 'PROVIDER_UNKNOWN_ERROR'
   | 'CAMPAIGN_BUDGET_EXHAUSTED';
 
-function classifyVerifyError(err: unknown): {
+export function classifyProviderFailure(err: unknown): {
   category: VerifyErrorCategory;
   http_status: number | null;
 } {
@@ -224,7 +209,7 @@ export class GeminiSupportLlmClient implements SupportLlmClient {
             apiKey: this.apiKey,
             httpOptions: {
               timeout: timeoutMs,
-              ...(verifyStatsFile ? { retryOptions: { attempts: 1 } } : {}),
+              retryOptions: { attempts: 1 },
             },
           });
           return ai.models.generateContent(params);
@@ -258,7 +243,7 @@ export class GeminiSupportLlmClient implements SupportLlmClient {
         return res;
       } catch (err) {
         const latencyMs = Math.round(performance.now() - t0);
-        const classified = classifyVerifyError(err);
+        const classified = classifyProviderFailure(err);
         appendVerifyAttemptEvent(verifyStatsFile, {
           attempt,
           turn,
@@ -279,14 +264,12 @@ export class GeminiSupportLlmClient implements SupportLlmClient {
     checkAborted(input.abortSignal);
     const generate = this.getGenerateFn(input.timeoutMs);
     const tools = [{ functionDeclarations: getSupportToolDeclarations() }];
-    const contents: Content[] = [{ role: 'user', parts: [{ text: input.question }] }];
 
-    // Turn 1: mandatory tool calling
+    // Single Gemini turn: mandatory read-only tool selection (no Turn 2 / Turn 3 round-trips)
     checkAborted(input.abortSignal);
-    let requestCount = 1;
     const res1 = await generate({
       model: input.model,
-      contents: [...contents],
+      contents: [{ role: 'user', parts: [{ text: input.question }] }],
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
         tools,
@@ -298,7 +281,6 @@ export class GeminiSupportLlmClient implements SupportLlmClient {
     checkAborted(input.abortSignal);
 
     const calls1 = res1.functionCalls ?? [];
-    const modelContent1 = res1.candidates?.[0]?.content;
     if (calls1.length === 0) {
       throw new Error('NO_TOOL_CALL_ON_FIRST_TURN');
     }
@@ -308,109 +290,40 @@ export class GeminiSupportLlmClient implements SupportLlmClient {
         `Model requested ${String(calls1.length)} tools in one turn (max ${String(MAX_TOOL_CALLS_PER_TURN)})`,
       );
     }
-    if (!modelContent1) {
-      throw new Error('INVALID_MODEL_RESPONSE');
-    }
 
-    const responseParts1 = [];
+    const seenTools = new Set<SupportToolName>();
     for (const call of calls1) {
       checkAborted(input.abortSignal);
-      const toolOutput = await input.factsContext.executeTool(call.name ?? '', call.args);
-      responseParts1.push({
-        functionResponse: Object.assign(new FunctionResponse(), {
-          ...(call.id ? { id: call.id } : {}),
-          name: call.name ?? '',
-          response: { result: toolOutput },
-        }),
-      });
-    }
-    contents.push(modelContent1);
-    contents.push({ role: 'user', parts: responseParts1 });
-
-    // Turn 2: structured final answer (2 requests total) OR one optional extra tool round
-    checkAborted(input.abortSignal);
-    requestCount += 1;
-    const res2 = await generate({
-      model: input.model,
-      contents: [...contents],
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        tools,
-        toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.AUTO } },
-        responseMimeType: 'application/json',
-        responseSchema: FINAL_PLAN_RESPONSE_SCHEMA,
-        temperature: 0,
-        ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
-      },
-    });
-    checkAborted(input.abortSignal);
-
-    const calls2 = res2.functionCalls ?? [];
-    if (calls2.length === 0) {
-      const rawPlanJson = (res2.text ?? '').trim();
-      if (!rawPlanJson) {
-        throw new Error('EMPTY_RESPONSE');
+      const validatedName = validateToolArgs(call.name ?? '', call.args);
+      if (seenTools.has(validatedName)) {
+        continue;
       }
-      return {
-        rawPlanJson,
-        model: res2.modelVersion ?? input.model,
-      };
+      seenTools.add(validatedName);
+      await input.factsContext.executeTool(validatedName, call.args);
     }
 
-    // Optional Turn 2 tool execution -> Turn 3 final structured answer (max 3 requests)
-    if (calls2.length > MAX_TOOL_CALLS_PER_TURN) {
-      throw new SupportToolError(
-        'EXCESSIVE_TOOL_CALLS',
-        `Model requested ${String(calls2.length)} tools in turn 2 (max ${String(MAX_TOOL_CALLS_PER_TURN)})`,
-      );
-    }
-    const modelContent2 = res2.candidates?.[0]?.content;
-    if (!modelContent2) {
-      throw new Error('INVALID_MODEL_RESPONSE');
+    const factualSections: SupportFactualSection[] = [];
+    for (const toolName of seenTools) {
+      for (const sec of TOOL_TO_SECTIONS[toolName]) {
+        if (!factualSections.includes(sec)) {
+          factualSections.push(sec);
+        }
+      }
     }
 
-    const responseParts2 = [];
-    for (const call of calls2) {
-      checkAborted(input.abortSignal);
-      const toolOutput = await input.factsContext.executeTool(call.name ?? '', call.args);
-      responseParts2.push({
-        functionResponse: Object.assign(new FunctionResponse(), {
-          ...(call.id ? { id: call.id } : {}),
-          name: call.name ?? '',
-          response: { result: toolOutput },
-        }),
-      });
-    }
-    contents.push(modelContent2);
-    contents.push({ role: 'user', parts: responseParts2 });
-
-    if (requestCount >= MAX_GENERATION_REQUESTS) {
-      throw new Error('MAX_GENERATION_REQUESTS_EXCEEDED');
-    }
-    checkAborted(input.abortSignal);
-    const finalRes = await generate({
-      model: input.model,
-      contents,
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        tools,
-        toolConfig: { functionCallingConfig: { mode: FunctionCallingConfigMode.NONE } },
-        responseMimeType: 'application/json',
-        responseSchema: FINAL_PLAN_RESPONSE_SCHEMA,
-        temperature: 0,
-        ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
-      },
-    });
-    checkAborted(input.abortSignal);
-
-    const rawPlanJson = (finalRes.text ?? '').trim();
-    if (!rawPlanJson) {
-      throw new Error('EMPTY_RESPONSE');
-    }
+    const order = input.factsContext.getOrder();
+    const delay = await input.factsContext.getDelayClassification();
+    const plan = {
+      intent: classifySupportIntent(input.question),
+      language: detectQuestionLanguage(input.question),
+      factual_sections: factualSections,
+      explanation_category: deriveExplanationCategory(order, delay),
+      summary_note: 'Grounded single-turn tool selection.',
+    };
 
     return {
-      rawPlanJson,
-      model: finalRes.modelVersion ?? input.model,
+      rawPlanJson: JSON.stringify(plan),
+      model: res1.modelVersion ?? input.model,
     };
   }
 }

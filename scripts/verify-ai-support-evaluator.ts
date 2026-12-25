@@ -420,3 +420,55 @@ export function evaluateRecoveryVerification(
     reasons,
   };
 }
+
+export interface ProductionM7GateInput {
+  where_is_my_order: EvaluatedScenarioInput;
+  why_is_my_order_late: EvaluatedScenarioInput;
+  db_invariants_passed: boolean;
+  cleanup_errors: string[];
+}
+
+export function evaluateProductionM7Gate(
+  input: ProductionM7GateInput,
+): VerificationEvaluationResult {
+  const scenarios = [input.where_is_my_order, input.why_is_my_order_late];
+  const reasons: string[] = [];
+  const failedScenarios: string[] = [];
+  let passedScenarios = 0;
+
+  for (const s of scenarios) {
+    if (!s.executed) {
+      failedScenarios.push(s.id);
+      reasons.push(`${s.id}: scenario did not execute`);
+      continue;
+    }
+    const sReasons = validateScenario(s);
+    if (sReasons.length > 0) {
+      failedScenarios.push(s.id);
+      reasons.push(`${s.id}: ${sReasons.join(', ')}`);
+    } else {
+      passedScenarios += 1;
+    }
+  }
+
+  if (input.why_is_my_order_late.expected_facts.delay_reason !== 'RIDER_GPS_STALE') {
+    reasons.push('why_is_my_order_late must require RIDER_GPS_STALE');
+  }
+  if (!input.db_invariants_passed) {
+    reasons.push('Final DB invariants check failed');
+  }
+  if (input.cleanup_errors.length > 0) {
+    reasons.push(`Cleanup errors: ${input.cleanup_errors.join('; ')}`);
+  }
+
+  const passed =
+    reasons.length === 0 && failedScenarios.length === 0 && passedScenarios === scenarios.length;
+
+  return {
+    status: passed ? 'PASSED' : 'FAILED',
+    passed_scenarios: passedScenarios,
+    failed_scenarios: failedScenarios,
+    not_run_scenarios: [],
+    reasons,
+  };
+}
