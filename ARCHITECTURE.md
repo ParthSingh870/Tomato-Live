@@ -56,19 +56,19 @@ sequenceDiagram
     API->>PG: Transition PLACED -> ACCEPTED
     Rst->>API: POST /api/orders/:id/status (READY)
     API->>PG: Transition ACCEPTED -> READY (sets next_dispatch_at=NOW())
-    API->>Redis: Post-commit BullMQ enqueue (tl-dispatch, jobId=orderId)
+    API->>Redis: Post-commit BullMQ enqueue (tl-dispatch, deduplication.id)
 
     W->>Redis: Dequeue dispatch job
     W->>PG: T1: Lock Order, expire overdue PENDING offers, check claim
     W->>Redis: GEOSEARCH 5km + batch HGETALL freshness (<=60s)
     W->>PG: T2/T3: Lock Order->Rider, INSERT dispatch_offers (30s TTL)
     Note over PG: Trigger tl_apply_offer_capacity() increments riders.reserved
-    W->>Redis: Publish SSE assigned event
 
     Rdr->>API: GET /api/riders/:id/offers
     Rdr->>API: POST /api/riders/:id/offers/:offerId/accept
-    API->>PG: Lock Order->Offer->Rider, verify clock_timestamp() <= expires_at
+    API->>PG: Lock Order->Offer->Rider, verify expires_at > clock_timestamp()
     Note over PG: Trigger transfers riders.reserved -> riders.active_load
+    API->>Redis: Publish SSE assigned event
     Rdr->>API: POST /api/orders/:id/status (PICKED_UP -> DELIVERED)
     Note over PG: Trigger decrements riders.active_load on DELIVERED
 ```
@@ -82,19 +82,19 @@ Implemented in `src/modules/orders/order-state-machine.ts` and mirrored by datab
 ```mermaid
 stateDiagram-v2
     [*] --> PLACED: POST /api/orders
-    PLACED --> ACCEPTED: RESTAURANT / ADMIN (requires payment_status=SUCCEEDED)
+    PLACED --> ACCEPTED: RESTAURANT only (requires payment_status=SUCCEEDED)
     PLACED --> CANCELLED: CUSTOMER / RESTAURANT / ADMIN
-    ACCEPTED --> READY: RESTAURANT / ADMIN
+    ACCEPTED --> READY: RESTAURANT only
     ACCEPTED --> CANCELLED: CUSTOMER / RESTAURANT / ADMIN
-    READY --> PICKED_UP: Assigned RIDER / ADMIN
+    READY --> PICKED_UP: Assigned RIDER only
     READY --> CANCELLED: CUSTOMER / RESTAURANT / ADMIN
-    PICKED_UP --> DELIVERED: Assigned RIDER / ADMIN
-    PICKED_UP --> CANCELLED: ADMIN only
+    PICKED_UP --> DELIVERED: Assigned RIDER only
     DELIVERED --> [*]
     CANCELLED --> [*]
 ```
 
 - **Payment Gate**: `PLACED -> ACCEPTED` fails with `409` unless `payment_status === 'SUCCEEDED'`.
+- **Cancellation Boundary**: Cancellation is permitted from `PLACED`, `ACCEPTED`, and `READY` (`CUSTOMER`, `RESTAURANT`, `ADMIN`); cancellation from `PICKED_UP` is **not** permitted.
 - **Refund Rule**: Cancelling a paid order (`payment_status === 'SUCCEEDED'`) automatically sets `refund_status = 'REQUIRED'`.
 - **Active Offer Cleanup**: Cancelling an order expires/cancels active `PENDING`/`ACCEPTED` dispatch offers and releases `reserved` or `active_load` via database triggers.
 
@@ -125,7 +125,7 @@ erDiagram
 
 ### Double-Assignment Prevention
 
-- **Partial Unique Index (`dispatch_offers_one_active_claim_per_order`)**: Computed column `holds_slot` ensures at most **one** `PENDING` or `ACCEPTED` offer exists per `order_id` at any instant in PostgreSQL.
+- **Nullable Composite Unique Constraint (`dispatch_offers_one_active_claim_per_order`)**: `UNIQUE(order_id, holds_slot)` where `holds_slot` is `TRUE` for `PENDING`/`ACCEPTED` claims and `NULL` for released states (`COMPLETED`, `EXPIRED`, `REJECTED`, `CANCELLED`). Because PostgreSQL treats `NULL` values as distinct in unique constraints, at most **one** active claim can exist per `order_id` at any instant.
 - **Deterministic Lock Ordering**: All dispatch and acceptance transactions acquire row locks in strict `Order -> DispatchOffer -> Rider` order to eliminate AB-BA deadlocks.
 - **Bounded Lock Wait**: Offer acceptance sets `SET LOCAL lock_timeout = '2000ms'` and maps lock/pool contention (`55P03`, `57014`, `P2024`, `P2028`) to HTTP `503 DATABASE_CONTENTION`.
 
@@ -139,7 +139,8 @@ erDiagram
 
 ### Offer Timeout, Reassignment & BullMQ Reconciliation (Option D)
 
-- **PostgreSQL Owns Schedules**: Offers expire after `DISPATCH_OFFER_TTL_MS` (`30,000 ms`) using `clock_timestamp()` comparison. `orders.next_dispatch_at` controls retry backoff (`DISPATCH_NO_RIDER_RETRY_MS`, `DISPATCH_CONTENTION_RETRY_MS`).
+- **PostgreSQL Owns Schedules**: Offers expire when `expires_at <= clock_timestamp()` (`DISPATCH_OFFER_TTL_MS = 30,000 ms`); valid offers require `expires_at > clock_timestamp()`. `orders.next_dispatch_at` controls retry backoff (`DISPATCH_NO_RIDER_RETRY_MS`, `DISPATCH_CONTENTION_RETRY_MS`, `DISPATCH_LOCATION_FAILURE_RETRY_MS`).
+- **BullMQ Deduplication**: `DispatchPublisher` enqueues jobs with `deduplication: { id: buildDispatchDeduplicationId(orderId) }`.
 - **1-Second Reconciler (`DispatchReconciler`)**: Discovers expired `PENDING` offers, due `READY` orders, and orphan `READY` orders without active claims, and re-enqueues them into `tl-dispatch`. If Redis/BullMQ is temporarily unavailable during `READY` commit, the reconciler automatically recovers the order once Redis returns.
 
 ### Redis GEO Location & 60-Second Offline Detection
@@ -150,7 +151,7 @@ erDiagram
 ### Payment Idempotency & Raw-Body Security
 
 - `POST /api/payments/webhook` registers `express.raw()` **before** the global JSON parser so exact raw request bytes are preserved for HMAC-SHA256 `timingSafeEqual` verification against `X-Signature: t=<ts>,v1=<sig>`.
-- `PaymentEvent` enforces durable `event_id` uniqueness; replays return `409 DUPLICATE_PAYMENT_EVENT`, amount mismatches set `refund_status = 'REQUIRED'`, and payments arriving after cancellation mark `refund_status = 'REQUIRED'`.
+- `PaymentEvent` enforces durable `event_id` uniqueness; replays return `409 DUPLICATE_PAYMENT_EVENT`, amount mismatches return `409 AMOUNT_MISMATCH` (without modifying `refund_status`), and payments arriving after cancellation mark `refund_status = 'REQUIRED'`.
 
 ---
 
@@ -170,5 +171,5 @@ Implemented in `src/modules/support/` using `@google/genai@3.12.0` (`gemini-3.1-
 
 1. **Auth, Sanitization & Rate Limit**: Enforces JWT authentication, order ownership, PII redaction (`sanitizeUserQuestion`), and atomic Redis Lua rate limiting (`AI_SUPPORT_RATE_LIMIT_MAX = 20 / 60s`) before any LLM call.
 2. **Single-Turn Gemini Tool Selection**: Executes **1** `generateContent` call (`FunctionCallingConfigMode.ANY`, `retryOptions: { attempts: 1 }`, bounded by `AI_SUPPORT_TIMEOUT_MS = 12000`). Unknown tools, invalid arguments, and >5 tool calls are rejected immediately (`SupportToolError`), and duplicate tool calls are deduplicated.
-3. **Authoritative Grounding & Deterministic Rendering**: Executes validated read-only tools (`getOrderStatus`, `getRiderLocation`, `getEstimatedArrival`, `getOrderTimeline`, `getDelayReason`), checks the order state fingerprint (`buildSupportOrderFingerprint`) for mid-flight mutations, classifies delays deterministically (`RIDER_GPS_STALE`, `RIDER_OFFLINE_BEFORE_DISPATCH`, `OFFER_EXPIRED_REASSIGNING`, `NO_ELIGIBLE_RIDERS`, etc.), validates the plan (`validateStructuredLlmPlan`), and renders the customer response from authoritative facts (`renderAuthoritativeSupportAnswer`).
+3. **Authoritative Grounding & Deterministic Rendering**: Executes validated read-only tools (`getOrderStatus`, `getRiderLocation`, `getEstimatedArrival`, `getOrderTimeline`, `getDelayReason`), checks the order state fingerprint (`buildSupportOrderFingerprint`) for mid-flight mutations, classifies delays deterministically using `DelayReason` (`NONE`, `PAYMENT_PENDING`, `RESTAURANT_ACCEPTANCE_DELAY`, `PREPARATION_DELAY`, `NO_RIDER_AVAILABLE`, `OFFERS_TIMED_OUT`, `RIDER_TO_RESTAURANT_DELAY`, `RIDER_GPS_STALE`, `IN_TRANSIT_DELAY`, `UNKNOWN`), validates the plan (`validateStructuredLlmPlan`), and renders the customer response from authoritative facts (`renderAuthoritativeSupportAnswer`).
 4. **Fallback & Audit**: Any provider timeout, `429`, `5xx`, or validation failure serves a deterministic grounded fallback (`source: 'fallback'`, `model: null`) and records every inquiry in `support_logs`.

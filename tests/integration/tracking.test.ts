@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Client } from 'pg';
@@ -733,14 +733,17 @@ describe('Phase 8 Real-Time Order Tracking SSE (tomato_live_test)', () => {
       const shortJwt = await jwtService.signToken({
         sub: customer1.id,
         role: 'CUSTOMER',
-        expiresInSeconds: 1,
+        expiresInSeconds: 2,
       });
       const expSse = new SseTestClient();
       await expSse.connect(`${srv.baseUrl}/api/orders/${order.id}/track`, shortJwt);
       await expSse.waitForEvent((e) => e.event === 'snapshot');
-      const expErr = await expSse.waitForEvent((e) => e.event === 'error', 3_000);
+      const expErr = await expSse.waitForEvent((e) => e.event === 'error', 3_500);
       expect(expErr.data['code']).toBe('TOKEN_EXPIRED');
       await expSse.waitForEnd();
+      const errIdx = expSse.events.findIndex((e) => e.event === 'error');
+      expect(errIdx).toBeGreaterThan(0);
+      expect(expSse.events.slice(errIdx + 1)).toHaveLength(0);
 
       // T33: Graceful shutdown closes remaining active streams cleanly
       await trackingService.shutdown();
@@ -847,6 +850,81 @@ describe('Phase 8 Real-Time Order Tracking SSE (tomato_live_test)', () => {
       await new Promise((r) => setTimeout(r, 150));
       expect(ended).toBe(true);
       expect(slowRegistry.getActiveCount()).toBe(0);
+    } finally {
+      await trackingService.shutdown();
+      await srv.close();
+    }
+  });
+
+  it('Task A: new SSE connection after rider GPS becomes stale (75s) classifies OFFLINE with last_seen_at instead of NEVER_RECEIVED', async () => {
+    const { app, trackingService, locRepo } = buildIsolatedStack();
+    const { customer1, restaurant, rider1, order } = await seedActorsAndOrder(app);
+    const srv = await startHttpServer(app);
+
+    try {
+      await request(app)
+        .post(`/api/riders/${rider1.id}/location`)
+        .set('Authorization', `Bearer ${rider1.token}`)
+        .send({ lat: 25.612, lng: 85.122 })
+        .expect(200);
+
+      const payBody = JSON.stringify({
+        id: `evt_15b2_track_${randomUUID()}`,
+        type: 'payment.succeeded',
+        data: { order_id: order.id, amount: order.total },
+      });
+      await request(app)
+        .post('/api/payments/webhook')
+        .set('Content-Type', 'application/json')
+        .set('X-Signature', signWebhook(payBody))
+        .send(payBody)
+        .expect(200);
+      await request(app)
+        .post(`/api/orders/${order.id}/status`)
+        .set('Authorization', `Bearer ${restaurant.token}`)
+        .send({ status: 'ACCEPTED' })
+        .expect(200);
+      await request(app)
+        .post(`/api/orders/${order.id}/status`)
+        .set('Authorization', `Bearer ${restaurant.token}`)
+        .send({ status: 'READY' })
+        .expect(200);
+
+      const offerId = randomUUID();
+      await dbClient.query(
+        `INSERT INTO dispatch_offers (id, order_id, rider_id, status, dispatch_round, candidate_rank, distance_m, ttl_ms)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'PENDING', 1, 1, 100, 30000)`,
+        [offerId, order.id, rider1.id],
+      );
+      await request(app)
+        .post(`/api/riders/${rider1.id}/offers/${offerId}/accept`)
+        .set('Authorization', `Bearer ${rider1.token}`)
+        .send({})
+        .expect(200);
+
+      // Age both last_seen zset and location hash by 75s (> 60s offline threshold, < 120s TTL)
+      const redis = getRedisClient();
+      const keys = locRepo.getKeys();
+      const staleTs = Date.now() - 75_000;
+      await redis.zadd(keys.lastSeenKey, staleTs, rider1.id.toLowerCase());
+      await redis.hset(keys.locationKey(rider1.id), 'last_seen_ms', String(staleTs));
+
+      const sse = new SseTestClient();
+      await sse.connect(`${srv.baseUrl}/api/orders/${order.id}/track`, customer1.token);
+      const snap = await sse.waitForEvent((e) => e.event === 'snapshot');
+      const riderSnap = snap.data['rider'] as {
+        online: boolean;
+        location_status: string;
+        lat: number | null;
+        lng: number | null;
+        last_seen_at: string | null;
+      };
+      expect(riderSnap.online).toBe(false);
+      expect(riderSnap.location_status).toBe('OFFLINE');
+      expect(riderSnap.lat).toBeNull();
+      expect(riderSnap.lng).toBeNull();
+      expect(riderSnap.last_seen_at).toBe(new Date(staleTs).toISOString());
+      sse.close();
     } finally {
       await trackingService.shutdown();
       await srv.close();

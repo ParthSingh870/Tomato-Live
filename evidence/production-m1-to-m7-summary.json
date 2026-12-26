@@ -1,0 +1,99 @@
+{
+  "purpose": "Controlled production verification summary for M1-M7 and rate-limiting bonus",
+  "environment": "railway-production",
+  "actor_type": "synthetic_eval_actors",
+  "m1_m2_m6_auth_orders_payments": {
+    "executed_at": "2026-12-25T12:18:28.748Z",
+    "checks": {
+      "missing_jwt_status": 401,
+      "invalid_jwt_status": 401,
+      "wrong_role_status": 403,
+      "invalid_body_status": 400,
+      "order_create_status": 201,
+      "idempotent_replay_status": 200,
+      "concurrent_unique_order_ids": 1,
+      "cross_customer_get_status": 403,
+      "cross_customer_track_status": 403,
+      "unpaid_accept_status": 409,
+      "illegal_transition_status": 409,
+      "forged_webhook_status": 401,
+      "stale_webhook_status": 401,
+      "valid_webhook_status": 200,
+      "replay_webhook_status": 409,
+      "replay_webhook_code": "DUPLICATE_PAYMENT_EVENT"
+    }
+  },
+  "m3_offline_rider_and_m5_sse_stability": {
+    "executed_at": "2026-12-25T14:04:46.270Z",
+    "m3_offline_rider_excluded": true,
+    "m3_rider_a_silence_seconds": 65,
+    "m3_rider_a_offers_count": 0,
+    "m3_ready_to_offer_ms": 813,
+    "m5_stream_duration_ms": 605809,
+    "m5_total_events": 212,
+    "m5_heartbeats": 40,
+    "m5_mid_stream_disconnects": 0,
+    "m5_terminal_eof_after_delivered": true,
+    "m5_delivered_rider_field": null,
+    "sse_harness_note": "An earlier Phase 10D.1 harness logged MISSING_SNAPSHOT due to JS nullish coalescing (null ?? 'MISSING_SNAPSHOT'); direct SSE snapshot inspection confirmed rider: null."
+  },
+  "m7_gemini_ai_support": {
+    "executed_at": "2026-12-25T15:33:23.029Z",
+    "deployed_commit": "7b657337c20db7be750f3d96624ef9cfc2373e23",
+    "model": "gemini-3.1-flash-lite",
+    "requests": [
+      {
+        "id": "where_1",
+        "condition": "LIVE_GPS",
+        "http_status": 200,
+        "source": "llm",
+        "e2e_latency_ms": 9573,
+        "tools": ["getOrderStatus", "getEstimatedArrival", "getRiderLocation"],
+        "delay_reason": "NONE"
+      },
+      {
+        "id": "where_2",
+        "condition": "LIVE_GPS",
+        "http_status": 200,
+        "source": "llm",
+        "e2e_latency_ms": 5713,
+        "tools": ["getOrderStatus", "getEstimatedArrival", "getRiderLocation"],
+        "delay_reason": "NONE"
+      },
+      {
+        "id": "why_1",
+        "condition": "STALE_GPS",
+        "http_status": 200,
+        "source": "llm",
+        "e2e_latency_ms": 1329,
+        "tools": ["getOrderStatus", "getEstimatedArrival", "getDelayReason"],
+        "delay_reason": "RIDER_GPS_STALE"
+      },
+      {
+        "id": "why_2",
+        "condition": "STALE_GPS",
+        "http_status": 200,
+        "source": "llm",
+        "e2e_latency_ms": 6503,
+        "tools": ["getOrderStatus", "getEstimatedArrival", "getDelayReason"],
+        "delay_reason": "RIDER_GPS_STALE"
+      }
+    ],
+    "admin_delays_http_status": 200,
+    "admin_delays_reason": "RIDER_GPS_STALE"
+  },
+  "bonus_rate_limiting": {
+    "executed_at": "2026-12-25T16:27:39.596Z",
+    "endpoint": "POST /api/support/ask",
+    "limit": "20 requests per 60 seconds per authenticated user",
+    "request_1": { "http_status": 200, "redis_counter": 1 },
+    "fixture_disclosure": "Isolated test-user Redis counter advanced 1 -> 19 via INCRBY (preserving TTL) to avoid unnecessary Gemini quota consumption.",
+    "request_20": { "http_status": 200, "redis_counter": 20 },
+    "request_21_rejected": {
+      "http_status": 429,
+      "error_code": "RATE_LIMIT_EXCEEDED",
+      "redis_counter": 21
+    },
+    "support_logs_created_count": 2
+  }
+}

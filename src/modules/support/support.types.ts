@@ -42,6 +42,14 @@ export interface SupportTimelineItem {
   occurred_at: string;
 }
 
+export type DispatchWaitReason = 'NO_ELIGIBLE_RIDER' | 'LOCATION_UNAVAILABLE' | 'RIDER_CONTENTION';
+
+export interface DispatchWaitEvidence {
+  reason: DispatchWaitReason;
+  searchTruncated: boolean;
+  observedAt: Date;
+}
+
 export interface SupportOrderFacts {
   orderId: string;
   customerId: string;
@@ -63,6 +71,7 @@ export interface SupportOrderFacts {
   cancelledAt: Date | null;
   dispatchRound: number;
   nextDispatchAt: Date | null;
+  latestDispatchWait: DispatchWaitEvidence | null;
   assignedRiderId: string | null;
   acceptedOfferId: string | null;
   assignedAt: Date | null;

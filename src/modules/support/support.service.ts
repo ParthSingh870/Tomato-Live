@@ -97,25 +97,39 @@ export class SupportService {
   private async checkRateLimit(userId: string): Promise<'ALLOWED' | 'REDIS_UNAVAILABLE'> {
     const key = `${this.redisKeyPrefix}:support:ratelimit:${userId.toLowerCase()}`;
     let count: number;
+    let ttlSeconds: number;
     try {
       const redis = getRedisClient();
+      let reply: unknown;
       try {
-        count = Number(
-          await redis.evalsha(
-            SUPPORT_RATE_LIMIT_LUA_SHA1,
-            1,
-            key,
-            String(this.rateLimitWindowSeconds),
-          ),
+        reply = await redis.evalsha(
+          SUPPORT_RATE_LIMIT_LUA_SHA1,
+          1,
+          key,
+          String(this.rateLimitWindowSeconds),
         );
       } catch (shaErr) {
         const msg = shaErr instanceof Error ? shaErr.message : '';
         if (!msg.includes('NOSCRIPT')) {
           throw shaErr;
         }
-        count = Number(
-          await redis.eval(SUPPORT_RATE_LIMIT_LUA, 1, key, String(this.rateLimitWindowSeconds)),
+        reply = await redis.eval(
+          SUPPORT_RATE_LIMIT_LUA,
+          1,
+          key,
+          String(this.rateLimitWindowSeconds),
         );
+      }
+      if (Array.isArray(reply)) {
+        count = Number(reply[0]);
+        const rawTtl = Number(reply[1]);
+        ttlSeconds = Math.max(
+          1,
+          Math.ceil(Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : this.rateLimitWindowSeconds),
+        );
+      } else {
+        count = Number(reply);
+        ttlSeconds = Math.max(1, Math.ceil(this.rateLimitWindowSeconds));
       }
     } catch {
       // Fail closed on LLM usage if Redis is unavailable (fallback still serves grounded DB facts)
@@ -127,6 +141,9 @@ export class SupportService {
         statusCode: 429,
         code: 'RATE_LIMIT_EXCEEDED',
         message: 'Support request rate limit exceeded; please try again shortly',
+        headers: {
+          'Retry-After': String(ttlSeconds),
+        },
       });
     }
     return 'ALLOWED';
@@ -263,15 +280,16 @@ export class SupportService {
       }
       const freshFingerprint = buildSupportOrderFingerprint(freshFacts);
       const stateChanged = freshFingerprint !== initialFingerprint;
+      activeOrderFacts = freshFacts;
+      const modelExecutedTools = factsContext.getExecutedToolNames();
+      factsContext = new SupportRequestFactsContext({
+        order: activeOrderFacts,
+        riderLocationRepo: this.riderLocationRepo,
+        speedTracker: this.speedTracker,
+      });
 
       if (stateChanged) {
         failureCategory = failureCategory ?? 'FINGERPRINT_CHANGED';
-        activeOrderFacts = freshFacts;
-        factsContext = new SupportRequestFactsContext({
-          order: activeOrderFacts,
-          riderLocationRepo: this.riderLocationRepo,
-          speedTracker: this.speedTracker,
-        });
       } else if (llmResult) {
         const [riderLoc, eta, delay] = await Promise.all([
           factsContext.getRiderLocationFacts(),
@@ -280,7 +298,7 @@ export class SupportService {
         ]);
         const validation = validateStructuredLlmPlan({
           rawJson: llmResult.rawPlanJson,
-          executedTools: factsContext.getExecutedToolNames(),
+          executedTools: modelExecutedTools,
           order: activeOrderFacts,
           riderLocation: riderLoc,
           eta,
@@ -293,14 +311,18 @@ export class SupportService {
           for (const sec of requiredSections) {
             if (!mergedSections.includes(sec)) {
               const reqTool = getRequiredToolForSection(sec);
-              if (!factsContext.getExecutedToolNames().has(reqTool)) {
+              if (!modelExecutedTools.has(reqTool)) {
                 await factsContext.executeTool(reqTool, {});
                 supplementaryTools.push(reqTool);
+                const latestAdded = factsContext.toolsCalled[factsContext.toolsCalled.length - 1];
+                if (latestAdded) {
+                  executedToolsCopy.push(latestAdded);
+                }
+                modelExecutedTools.add(reqTool);
               }
               mergedSections.push(sec);
             }
           }
-          executedToolsCopy = [...factsContext.toolsCalled];
           const rendered = renderAuthoritativeSupportAnswer({
             plan: {
               ...validation.plan,
@@ -310,6 +332,7 @@ export class SupportService {
             riderLocation: riderLoc,
             eta,
             delay,
+            intent,
           });
           if (rendered.trim().length > 0) {
             answer = rendered;

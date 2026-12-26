@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { classifyOrderDelay } from '../../src/modules/support/support-delay.service.js';
+import { buildDeterministicFallbackAnswer } from '../../src/modules/support/support-fallback.js';
 import {
   classifySupportIntent,
   renderAuthoritativeSupportAnswer,
+  renderCustomerDelayExplanation,
   sanitizeUserQuestion,
   validateMultilingualTextSafety,
   validateStructuredLlmPlan,
@@ -37,6 +39,7 @@ function makeOrder(overrides: Partial<SupportOrderFacts> = {}): SupportOrderFact
     cancelledAt: null,
     dispatchRound: 0,
     nextDispatchAt: null,
+    latestDispatchWait: null,
     assignedRiderId: null,
     acceptedOfferId: null,
     assignedAt: null,
@@ -115,20 +118,25 @@ describe('Phase 9B.1 Delay Classification, Grounding (30+ cases), Intent & Sanit
     expect(ready20NoOffers.delayReason).toBe('UNKNOWN');
     expect(ready20NoOffers.confidence).toBe('UNAVAILABLE');
 
-    // 5. READY with dispatch retries -> NO_RIDER_AVAILABLE (POSSIBLE)
+    // 5. READY with verified NO_ELIGIBLE_RIDER waiting evidence -> NO_RIDER_AVAILABLE (CONFIRMED)
     const readyRetries = classifyOrderDelay({
       order: makeOrder({
         status: 'READY',
         readyAt: new Date(baseMs),
-        dispatchRound: 2,
-        nextDispatchAt: new Date(baseMs + 200_000),
+        dispatchRound: 0,
+        nextDispatchAt: new Date(baseMs + 182_000),
+        latestDispatchWait: {
+          reason: 'NO_ELIGIBLE_RIDER',
+          searchTruncated: false,
+          observedAt: new Date(baseMs + 1_000),
+        },
       }),
       riderLocation: makeLoc(),
       eta: makeEta(),
       nowMs: baseMs + 3 * 60_000,
     });
     expect(readyRetries.delayReason).toBe('NO_RIDER_AVAILABLE');
-    expect(readyRetries.confidence).toBe('POSSIBLE');
+    expect(readyRetries.confidence).toBe('CONFIRMED');
 
     // 6. READY 12 minutes, pending offer created 5 seconds ago -> NONE (uses offer age, NOT READY age!)
     expect(
@@ -933,5 +941,501 @@ describe('Phase 9B.1 Delay Classification, Grounding (30+ cases), Intent & Sanit
       expectedIntent: 'DELAY_INQUIRY',
     });
     expect(irrelevant.ok).toBe(false);
+  });
+
+  it('Task B: renders intent-aware English and Hinglish answers without irrelevant payment/refund noise', () => {
+    const trackingPlan = {
+      intent: 'TRACKING_LOCATION' as const,
+      language: 'en' as const,
+      factual_sections: ['STATUS', 'PAYMENT', 'REFUND', 'RIDER', 'ETA'] as Array<
+        'STATUS' | 'PAYMENT' | 'REFUND' | 'RIDER' | 'ETA'
+      >,
+      explanation_category: 'IN_TRANSIT' as const,
+      summary_note: 'Rider is on the way.',
+    };
+
+    // Paid PICKED_UP order -> omits PAYMENT & REFUND for TRACKING_LOCATION
+    const trackingAnswer = renderAuthoritativeSupportAnswer({
+      plan: trackingPlan,
+      order: makeOrder({ status: 'PICKED_UP', paymentStatus: 'SUCCEEDED', assignedRiderId: 'r1' }),
+      riderLocation: makeLoc({
+        assigned: true,
+        online: true,
+        locationStatus: 'LIVE',
+        approxDistanceKm: 1.4,
+      }),
+      eta: makeEta({ minutes: 8 }),
+      delay: { delayReason: 'NONE', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'TRACKING_LOCATION',
+    });
+    expect(trackingAnswer).toContain('picked up');
+    expect(trackingAnswer).toContain('1.4 km');
+    expect(trackingAnswer).toContain('8 minutes');
+    expect(trackingAnswer).not.toMatch(/payment|refund/i);
+
+    // Fallback for Hinglish tracking on paid READY order -> omits payment noise
+    const fallbackHinglish = buildDeterministicFallbackAnswer({
+      order: makeOrder({ status: 'READY', paymentStatus: 'SUCCEEDED', assignedRiderId: 'r1' }),
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'OFFLINE' }),
+      eta: makeEta({ minutes: 10 }),
+      delay: { delayReason: 'RIDER_GPS_STALE', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'TRACKING_LOCATION',
+      question: 'Mera rider kaha hai?',
+    });
+    expect(fallbackHinglish).toContain('ready hai');
+    expect(fallbackHinglish).not.toMatch(/payment|refund/i);
+
+    // Pending payment on PLACED order -> materially explains payment even on ORDER_STATUS
+    const pendingFallback = buildDeterministicFallbackAnswer({
+      order: makeOrder({ status: 'PLACED', paymentStatus: 'PENDING' }),
+      riderLocation: makeLoc({ assigned: false }),
+      eta: makeEta({ minutes: null }),
+      delay: { delayReason: 'PAYMENT_PENDING', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'ORDER_STATUS',
+      question: 'What is my order status?',
+    });
+    expect(pendingFallback).toMatch(/payment confirmation/i);
+
+    // PAYMENT_REFUND intent on CANCELLED order -> preserves payment & refund details
+    const cancelAnswer = renderAuthoritativeSupportAnswer({
+      plan: {
+        ...trackingPlan,
+        intent: 'PAYMENT_REFUND',
+        factual_sections: ['STATUS', 'PAYMENT', 'REFUND'],
+        explanation_category: 'CANCELLED',
+      },
+      order: makeOrder({
+        status: 'CANCELLED',
+        paymentStatus: 'SUCCEEDED',
+        refundStatus: 'REQUIRED',
+      }),
+      riderLocation: makeLoc({ assigned: false }),
+      eta: makeEta({ minutes: null }),
+      delay: { delayReason: 'NONE', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'PAYMENT_REFUND',
+    });
+    expect(cancelAnswer).toMatch(/cancelled/i);
+    expect(cancelAnswer).toMatch(/refund/i);
+  });
+
+  it('Phase 15B.3 (10-20, 22): classifies all dispatch waiting, truncated, contention, stalled, expired, and malformed cases accurately', () => {
+    const baseMs = 1_700_000_000_000;
+    const afterGraceMs = baseMs + 3 * 60_000;
+    const freshNext = new Date(afterGraceMs + 2_000);
+
+    // 10. dispatchRound === 0 + NO_ELIGIBLE_RIDER (not truncated) -> NO_RIDER_AVAILABLE
+    const noRider = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        dispatchRound: 0,
+        nextDispatchAt: freshNext,
+        latestDispatchWait: {
+          reason: 'NO_ELIGIBLE_RIDER',
+          searchTruncated: false,
+          observedAt: new Date(baseMs + 500),
+        },
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: afterGraceMs,
+    });
+    expect(noRider.delayReason).toBe('NO_RIDER_AVAILABLE');
+    expect(noRider.confidence).toBe('CONFIRMED');
+
+    // 11. searchTruncated: true -> UNKNOWN (POSSIBLE)
+    const truncated = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        nextDispatchAt: freshNext,
+        latestDispatchWait: {
+          reason: 'NO_ELIGIBLE_RIDER',
+          searchTruncated: true,
+          observedAt: new Date(baseMs + 500),
+        },
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: afterGraceMs,
+    });
+    expect(truncated.delayReason).toBe('UNKNOWN');
+    expect(truncated.confidence).toBe('POSSIBLE');
+
+    // 12. LOCATION_UNAVAILABLE -> UNKNOWN (UNAVAILABLE)
+    const locUnavail = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        nextDispatchAt: freshNext,
+        latestDispatchWait: {
+          reason: 'LOCATION_UNAVAILABLE',
+          searchTruncated: false,
+          observedAt: new Date(baseMs + 500),
+        },
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: afterGraceMs,
+    });
+    expect(locUnavail.delayReason).toBe('UNKNOWN');
+    expect(locUnavail.confidence).toBe('UNAVAILABLE');
+
+    // 13. RIDER_CONTENTION -> UNKNOWN (POSSIBLE)
+    const contention = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        nextDispatchAt: freshNext,
+        latestDispatchWait: {
+          reason: 'RIDER_CONTENTION',
+          searchTruncated: false,
+          observedAt: new Date(baseMs + 500),
+        },
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: afterGraceMs,
+    });
+    expect(contention.delayReason).toBe('UNKNOWN');
+    expect(contention.confidence).toBe('POSSIBLE');
+
+    // 14 & 15. Worker never processed / stalled retry (>15s overdue) -> UNKNOWN (UNAVAILABLE)
+    const stalled = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        nextDispatchAt: new Date(afterGraceMs - 20_000),
+        latestDispatchWait: {
+          reason: 'NO_ELIGIBLE_RIDER',
+          searchTruncated: false,
+          observedAt: new Date(baseMs + 500),
+        },
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: afterGraceMs,
+    });
+    expect(stalled.delayReason).toBe('UNKNOWN');
+    expect(stalled.confidence).toBe('UNAVAILABLE');
+
+    // 16 & 17. Expired offers without newer waiting -> OFFERS_TIMED_OUT; with newer NO_ELIGIBLE_RIDER -> NO_RIDER_AVAILABLE
+    const expiredOnly = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        offerSummary: { totalOffers: 1, pendingOffers: 0, expiredOffers: 1, acceptedOffers: 0 },
+        latestDispatchWait: null,
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: afterGraceMs,
+    });
+    expect(expiredOnly.delayReason).toBe('OFFERS_TIMED_OUT');
+
+    const expiredThenNoRider = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        nextDispatchAt: freshNext,
+        offerSummary: { totalOffers: 1, pendingOffers: 0, expiredOffers: 1, acceptedOffers: 0 },
+        latestDispatchWait: {
+          reason: 'NO_ELIGIBLE_RIDER',
+          searchTruncated: false,
+          observedAt: new Date(afterGraceMs - 1_000),
+        },
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: afterGraceMs,
+    });
+    expect(expiredThenNoRider.delayReason).toBe('NO_RIDER_AVAILABLE');
+
+    // 18 & 19. Pending offer, delivered, cancelled ignore previous waiting evidence
+    expect(
+      classifyOrderDelay({
+        order: makeOrder({
+          status: 'READY',
+          readyAt: new Date(baseMs),
+          latestPendingOffer: {
+            id: 'offer-1',
+            offeredAt: new Date(afterGraceMs - 5_000),
+            expiresAt: new Date(afterGraceMs + 25_000),
+          },
+          latestDispatchWait: {
+            reason: 'NO_ELIGIBLE_RIDER',
+            searchTruncated: false,
+            observedAt: new Date(baseMs + 500),
+          },
+        }),
+        riderLocation: makeLoc(),
+        eta: makeEta(),
+        nowMs: afterGraceMs,
+      }).delayReason,
+    ).toBe('NONE');
+
+    expect(
+      classifyOrderDelay({
+        order: makeOrder({
+          status: 'DELIVERED',
+          latestDispatchWait: {
+            reason: 'NO_ELIGIBLE_RIDER',
+            searchTruncated: false,
+            observedAt: new Date(baseMs),
+          },
+        }),
+        riderLocation: makeLoc(),
+        eta: makeEta(),
+        nowMs: afterGraceMs,
+      }).delayReason,
+    ).toBe('NONE');
+
+    // 22. English & Hinglish NO_RIDER_AVAILABLE rendering
+    const enDelay = buildDeterministicFallbackAnswer({
+      order: makeOrder({ status: 'READY', readyAt: new Date(baseMs) }),
+      riderLocation: makeLoc(),
+      eta: makeEta({ minutes: null }),
+      delay: noRider,
+      intent: 'DELAY_INQUIRY',
+      question: 'Why is my order late?',
+    });
+    const hiDelay = buildDeterministicFallbackAnswer({
+      order: makeOrder({ status: 'READY', readyAt: new Date(baseMs) }),
+      riderLocation: makeLoc(),
+      eta: makeEta({ minutes: null }),
+      delay: noRider,
+      intent: 'DELAY_INQUIRY',
+      question: 'Itni der kyu ho rahi hai?',
+    });
+    expect(enDelay).toMatch(/rider/i);
+    expect(hiDelay).toMatch(/rider/i);
+  });
+
+  it('Phase 15D (Tasks 1, 2, 3): non-contradictory NO_RIDER_AVAILABLE text, expired-offer grace boundaries, and >120s GPS expiry safety', () => {
+    const baseMs = 1_700_000_000_000;
+
+    // Task 1: English & Hinglish NO_RIDER_AVAILABLE without contradictory uncertainty
+    const noRiderDelay = {
+      delayReason: 'NO_RIDER_AVAILABLE' as const,
+      confidence: 'CONFIRMED' as const,
+      evidence: 'Latest search found no eligible rider',
+    };
+    const enLlm = renderCustomerDelayExplanation({
+      delay: noRiderDelay,
+      riderLocation: makeLoc(),
+      isHinglishOrHindi: false,
+    });
+    const hiLlm = renderCustomerDelayExplanation({
+      delay: noRiderDelay,
+      riderLocation: makeLoc(),
+      isHinglishOrHindi: true,
+    });
+    expect(enLlm).toBe(
+      'Our latest search found no available delivery rider near the restaurant. We are checking again automatically.',
+    );
+    expect(hiLlm).toBe(
+      'Latest search mein restaurant ke paas koi available delivery rider nahi mila. Hum automatically dobara check kar rahe hain.',
+    );
+    expect(enLlm).not.toMatch(/not confirmed/i);
+    expect(hiLlm).not.toMatch(/confirm nahi/i);
+
+    const enFb = buildDeterministicFallbackAnswer({
+      order: makeOrder({ status: 'READY', readyAt: new Date(baseMs) }),
+      riderLocation: makeLoc(),
+      eta: makeEta({ minutes: null }),
+      delay: noRiderDelay,
+      intent: 'DELAY_INQUIRY',
+      question: 'Why is my order late?',
+    });
+    const hiFb = buildDeterministicFallbackAnswer({
+      order: makeOrder({ status: 'READY', readyAt: new Date(baseMs) }),
+      riderLocation: makeLoc(),
+      eta: makeEta({ minutes: null }),
+      delay: noRiderDelay,
+      intent: 'DELAY_INQUIRY',
+      question: 'Itni der kyu ho rahi hai?',
+    });
+    expect(enFb).toContain('checking again automatically');
+    expect(hiFb).toContain('dobara check kar rahe hain');
+
+    // Task 2: Expired offer + subsequent DISPATCH_WAITING across 30s, 45s, 119999ms, 120000ms, 120001ms
+    for (const ageMs of [30_000, 45_000, 119_999, 120_000]) {
+      const res = classifyOrderDelay({
+        order: makeOrder({
+          status: 'READY',
+          readyAt: new Date(baseMs),
+          offerSummary: { totalOffers: 1, pendingOffers: 0, expiredOffers: 1, acceptedOffers: 0 },
+          latestDispatchWait: {
+            reason: 'NO_ELIGIBLE_RIDER',
+            searchTruncated: false,
+            observedAt: new Date(baseMs + ageMs - 1_000),
+          },
+          nextDispatchAt: new Date(baseMs + ageMs + 2_000),
+        }),
+        riderLocation: makeLoc(),
+        eta: makeEta(),
+        nowMs: baseMs + ageMs,
+      });
+      expect(res.delayReason).toBe('OFFERS_TIMED_OUT');
+      expect(res.confidence).toBe('CONFIRMED');
+    }
+    const afterGraceExpiredThenWait = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        offerSummary: { totalOffers: 1, pendingOffers: 0, expiredOffers: 1, acceptedOffers: 0 },
+        latestDispatchWait: {
+          reason: 'NO_ELIGIBLE_RIDER',
+          searchTruncated: false,
+          observedAt: new Date(baseMs + 120_000),
+        },
+        nextDispatchAt: new Date(baseMs + 122_001),
+      }),
+      riderLocation: makeLoc(),
+      eta: makeEta(),
+      nowMs: baseMs + 120_001,
+    });
+    expect(afterGraceExpiredThenWait.delayReason).toBe('NO_RIDER_AVAILABLE');
+
+    // Task 3: ChatGPT timeline — ping at t=0, assigned at t=50s, Redis expires at t=120.001s (NEVER_RECEIVED)
+    const afterHashExpire = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        assignedRiderId: 'r-1',
+        acceptedOfferId: 'o-1',
+        assignedAt: new Date(baseMs + 50_000),
+      }),
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'NEVER_RECEIVED' }),
+      eta: makeEta({ minutes: null }),
+      nowMs: baseMs + 120_001,
+    });
+    expect(afterHashExpire.delayReason).toBe('RIDER_GPS_STALE');
+    expect(afterHashExpire.confidence).toBe('CONFIRMED');
+
+    // Assigned <= 60s ago with NEVER_RECEIVED -> UNKNOWN (UNAVAILABLE), never healthy NONE
+    const recentAssignMissingGps = classifyOrderDelay({
+      order: makeOrder({
+        status: 'READY',
+        readyAt: new Date(baseMs),
+        assignedRiderId: 'r-1',
+        acceptedOfferId: 'o-1',
+        assignedAt: new Date(baseMs + 100_000),
+      }),
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'NEVER_RECEIVED' }),
+      eta: makeEta({ minutes: null }),
+      nowMs: baseMs + 120_001,
+    });
+    expect(recentAssignMissingGps.delayReason).toBe('UNKNOWN');
+    expect(recentAssignMissingGps.confidence).toBe('UNAVAILABLE');
+  });
+
+  it('Phase 15D.1: READY & PICKED_UP fallback communicates unavailable/stale GPS without duplication or fabrication', () => {
+    const baseMs = 1_700_000_000_000;
+    const readyAssignedOrder = makeOrder({
+      status: 'READY',
+      paymentStatus: 'SUCCEEDED',
+      readyAt: new Date(baseMs),
+      assignedRiderId: 'r-1',
+      acceptedOfferId: 'o-1',
+      assignedAt: new Date(baseMs + 50_000),
+    });
+
+    // 1. READY + assigned + NEVER_RECEIVED + RIDER_GPS_STALE (English)
+    const enStale = buildDeterministicFallbackAnswer({
+      order: readyAssignedOrder,
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'NEVER_RECEIVED' }),
+      eta: makeEta({ minutes: null }),
+      delay: {
+        delayReason: 'RIDER_GPS_STALE',
+        confidence: 'CONFIRMED',
+        evidence: 'Assigned rider has no fresh GPS signal within the 60-second online window',
+      },
+      intent: 'DELAY_INQUIRY',
+      question: 'Why is my order late?',
+    });
+    expect(enStale).toContain('current live location is unavailable');
+    expect(enStale).not.toMatch(/delivered|minutes/i);
+
+    // 2. Equivalent Hinglish scenario
+    const hiStale = buildDeterministicFallbackAnswer({
+      order: readyAssignedOrder,
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'NEVER_RECEIVED' }),
+      eta: makeEta({ minutes: null }),
+      delay: {
+        delayReason: 'RIDER_GPS_STALE',
+        confidence: 'CONFIRMED',
+        evidence: 'Assigned rider has no fresh GPS signal within the 60-second online window',
+      },
+      intent: 'DELAY_INQUIRY',
+      question: 'Mera order itni der kyu kar raha hai?',
+    });
+    expect(hiStale).toContain('current live location abhi unavailable hai');
+
+    // 3. READY + assigned + NEVER_RECEIVED + UNKNOWN/UNAVAILABLE
+    const enUnknown = buildDeterministicFallbackAnswer({
+      order: readyAssignedOrder,
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'NEVER_RECEIVED' }),
+      eta: makeEta({ minutes: null }),
+      delay: {
+        delayReason: 'UNKNOWN',
+        confidence: 'UNAVAILABLE',
+        evidence: 'Assigned rider live GPS location is not currently available in Redis',
+      },
+      intent: 'TRACKING_LOCATION',
+      question: 'Where is my order?',
+    });
+    expect(enUnknown).toContain('current live location is unavailable');
+
+    // 4. READY + assigned + LIVE GPS
+    const enLive = buildDeterministicFallbackAnswer({
+      order: readyAssignedOrder,
+      riderLocation: makeLoc({ assigned: true, online: true, locationStatus: 'LIVE' }),
+      eta: makeEta({ minutes: 9 }),
+      delay: { delayReason: 'NONE', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'TRACKING_LOCATION',
+      question: 'Where is my order?',
+    });
+    expect(enLive).toContain('A rider is assigned to your order.');
+    expect(enLive).toContain('9 minutes');
+
+    // 5. READY + assigned + OFFLINE
+    const enOffline = buildDeterministicFallbackAnswer({
+      order: readyAssignedOrder,
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'OFFLINE' }),
+      eta: makeEta({ minutes: null }),
+      delay: { delayReason: 'RIDER_GPS_STALE', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'DELAY_INQUIRY',
+      question: 'Why is it delayed?',
+    });
+    expect(enOffline).toContain('live GPS signal is currently stale');
+
+    // 6. PICKED_UP + expired GPS metadata (NEVER_RECEIVED) without duplicate GPS sentence
+    const pickedExpired = buildDeterministicFallbackAnswer({
+      order: makeOrder({
+        status: 'PICKED_UP',
+        paymentStatus: 'SUCCEEDED',
+        assignedRiderId: 'r-1',
+        pickedUpAt: new Date(baseMs),
+      }),
+      riderLocation: makeLoc({ assigned: true, online: false, locationStatus: 'NEVER_RECEIVED' }),
+      eta: makeEta({ minutes: null }),
+      delay: { delayReason: 'RIDER_GPS_STALE', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'DELAY_INQUIRY',
+      question: 'Why is my order late?',
+    });
+    expect(pickedExpired).toContain("rider's current live location is unavailable");
+    expect(pickedExpired.match(/unavailable/gi)?.length).toBe(2); // "current live location is unavailable" + "Arrival time is currently unavailable"
+
+    // 7. Terminal order privacy
+    const delivered = buildDeterministicFallbackAnswer({
+      order: makeOrder({ status: 'DELIVERED', paymentStatus: 'SUCCEEDED' }),
+      riderLocation: makeLoc({ assigned: false, locationStatus: 'TERMINAL_HIDDEN' }),
+      eta: makeEta({ minutes: null }),
+      delay: { delayReason: 'NONE', confidence: 'CONFIRMED', evidence: '' },
+      intent: 'TRACKING_LOCATION',
+      question: 'Where is my rider?',
+    });
+    expect(delivered).toBe('Your order has been delivered.');
   });
 });

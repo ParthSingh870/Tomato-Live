@@ -230,36 +230,56 @@ export class RiderLocationRepository {
         const lat = hash['lat'] !== undefined ? Number(hash['lat']) : Number.NaN;
         const lng = hash['lng'] !== undefined ? Number(hash['lng']) : Number.NaN;
 
-        const isConsistent =
-          Number.isFinite(scoreMs) &&
-          Number.isFinite(hashMs) &&
-          scoreMs === hashMs &&
+        const hasValidCoords =
           Number.isFinite(lat) &&
           Number.isFinite(lng) &&
           lat >= REDIS_GEO_MIN_LAT &&
           lat <= REDIS_GEO_MAX_LAT &&
           lng >= REDIS_GEO_MIN_LNG &&
-          lng <= REDIS_GEO_MAX_LNG &&
-          isLocationFresh(scoreMs, nowMs, this.offlineAfterMs);
+          lng <= REDIS_GEO_MAX_LNG;
 
-        if (!isConsistent) {
+        const hasMatchingPair =
+          Number.isFinite(scoreMs) &&
+          Number.isFinite(hashMs) &&
+          scoreMs === hashMs &&
+          scoreMs <= nowMs &&
+          hasValidCoords;
+
+        // If stale cleanup already ZREM'd lastSeenKey while the location hash is still within TTL,
+        // preserve the trustworthy hash timestamp for OFFLINE classification without returning stale coords.
+        const hasHashOnlyAfterCleanup =
+          scoreRaw === null && Number.isFinite(hashMs) && hashMs <= nowMs && hasValidCoords;
+
+        if (hasMatchingPair && isLocationFresh(scoreMs, nowMs, this.offlineAfterMs)) {
+          return {
+            riderId: id,
+            lat,
+            lng,
+            lastSeenAt: new Date(scoreMs).toISOString(),
+            lastSeenMs: scoreMs,
+            online: true,
+          };
+        }
+
+        if (hasMatchingPair || hasHashOnlyAfterCleanup) {
+          const observedMs = hasMatchingPair ? scoreMs : hashMs;
           return {
             riderId: id,
             lat: null,
             lng: null,
-            lastSeenAt: null,
-            lastSeenMs: null,
+            lastSeenAt: new Date(observedMs).toISOString(),
+            lastSeenMs: observedMs,
             online: false,
           };
         }
 
         return {
           riderId: id,
-          lat,
-          lng,
-          lastSeenAt: new Date(scoreMs).toISOString(),
-          lastSeenMs: scoreMs,
-          online: true,
+          lat: null,
+          lng: null,
+          lastSeenAt: null,
+          lastSeenMs: null,
+          online: false,
         };
       });
     } catch (err) {

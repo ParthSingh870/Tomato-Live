@@ -519,6 +519,71 @@ describe('Rider location schemas, freshness, capacity, ranking & keys (unit)', (
     });
     const res = await inconsistentRepo.getLatestLocationsBatch([id1, id1, id1, id1]);
     expect(res.every((r) => !r.online)).toBe(true);
+    expect(res.every((r) => r.lastSeenAt === null && r.lastSeenMs === null)).toBe(true);
+  });
+
+  it('Task A: distinguishes fresh (<60s), exact 60s boundary, 75s stale (with or without lastSeenKey), and never-received', async () => {
+    const now = Date.now();
+    const idFresh = '00000000-0000-4000-8000-000000000011';
+    const idBoundary = '00000000-0000-4000-8000-000000000012';
+    const idStalePair = '00000000-0000-4000-8000-000000000013';
+    const idStaleHashOnly = '00000000-0000-4000-8000-000000000014';
+    const idNever = '00000000-0000-4000-8000-000000000015';
+
+    const repo = new RiderLocationRepository({
+      keyPrefix: 'tl-test-unit',
+      offlineAfterSeconds: 60,
+      redis: {
+        status: 'ready',
+        pipeline: () => ({
+          time: () => undefined,
+          zmscore: () => undefined,
+          hgetall: () => undefined,
+          exec: () =>
+            Promise.resolve([
+              [null, [String(Math.floor(now / 1000)), String((now % 1000) * 1000)]],
+              [
+                null,
+                [String(now - 59_000), String(now - 60_000), String(now - 75_000), null, null],
+              ],
+              [null, { lat: '25.61', lng: '85.12', last_seen_ms: String(now - 59_000) }],
+              [null, { lat: '25.61', lng: '85.12', last_seen_ms: String(now - 60_000) }],
+              [null, { lat: '25.61', lng: '85.12', last_seen_ms: String(now - 75_000) }],
+              [null, { lat: '25.61', lng: '85.12', last_seen_ms: String(now - 75_000) }],
+              [null, {}],
+            ]),
+        }),
+      } as unknown as Redis,
+    });
+
+    const results = await repo.getLatestLocationsBatch([
+      idFresh,
+      idBoundary,
+      idStalePair,
+      idStaleHashOnly,
+      idNever,
+    ]);
+
+    expect(results[0]).toMatchObject({ online: true, lat: 25.61, lng: 85.12 });
+    expect(results[0]?.lastSeenMs).toBe(now - 59_000);
+
+    expect(results[1]).toMatchObject({ online: false, lat: null, lng: null });
+    expect(results[1]?.lastSeenMs).toBe(now - 60_000);
+    expect(results[1]?.lastSeenAt).toBe(new Date(now - 60_000).toISOString());
+
+    expect(results[2]).toMatchObject({ online: false, lat: null, lng: null });
+    expect(results[2]?.lastSeenMs).toBe(now - 75_000);
+
+    expect(results[3]).toMatchObject({ online: false, lat: null, lng: null });
+    expect(results[3]?.lastSeenMs).toBe(now - 75_000);
+
+    expect(results[4]).toMatchObject({
+      online: false,
+      lat: null,
+      lng: null,
+      lastSeenMs: null,
+      lastSeenAt: null,
+    });
   });
 
   it('Fix 10: rejects production or non-local Redis test namespaces and endpoints', () => {

@@ -1,0 +1,48 @@
+{
+  "purpose": "Official 300-order / 100-moving-rider production concurrency benchmark (Phase 10E)",
+  "executed_at": "2026-12-25T15:41:35.920Z",
+  "finished_at": "2026-12-25T15:43:41.645Z",
+  "environment": "railway-production",
+  "deployed_commit": "7b657337c20db7be750f3d96624ef9cfc2373e23",
+  "actor_type": "synthetic_eval_actors",
+  "workload": {
+    "riders": 100,
+    "restaurants": 10,
+    "customers": 300,
+    "rider_capacity": 2,
+    "target_orders": 300,
+    "window_seconds": 120,
+    "schedule": "2.5 orders/sec (1 order every 400ms)"
+  },
+  "cutoff_120s": {
+    "created": 299,
+    "paid": 298,
+    "ready": 296,
+    "assigned": 290,
+    "completed": 285,
+    "remaining_at_cutoff": 15
+  },
+  "drain_and_totals": {
+    "total_delivered": 300,
+    "completed_offers": 300,
+    "total_elapsed_seconds": 125.7,
+    "non_terminal_orders_after_cleanup": 0,
+    "pending_offers_after_cleanup": 0,
+    "duplicate_assignments_detected": 0,
+    "capacity_violations_observed_post_drain": 0,
+    "pg_active_connections": 12,
+    "redis_used_memory": "3.31M"
+  },
+  "db_latencies_ms": {
+    "sample_count": 300,
+    "ready_to_first_offer": { "mean": 100, "p50": 48, "p95": 446, "p99": 880, "max": 1652 },
+    "ready_to_accepted": { "mean": 2099, "p50": 2038, "p95": 3586, "p99": 4312, "max": 6345 }
+  },
+  "limitations": [
+    "At the 120s cutoff, 299 orders were created and 285 delivered; all 300 completed within ~125.7s including drain.",
+    "READY-to-accepted latency includes simulated rider polling and reaction time, not only server lock acquisition.",
+    "Post-drain capacity checks reflect final PostgreSQL state and are distinct from continuous mid-flight sampling.",
+    "Client-side HTTP request latency percentiles were not persisted due to a post-run SSH argument-length error; authoritative PostgreSQL timestamps and invariants were collected.",
+    "Benchmark runner was a temporary Phase 10E script (no committed reproduction script)."
+  ]
+}

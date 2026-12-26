@@ -41,8 +41,11 @@ export type ReserveOfferResult =
   | { kind: 'STALE_WORK' }
   | { kind: 'NOT_DISPATCHABLE' };
 
+export type DispatchRetryReason = 'NO_ELIGIBLE_RIDER' | 'LOCATION_UNAVAILABLE' | 'RIDER_CONTENTION';
+
 export type ScheduleRetryResult =
-  { kind: 'RETRY_SCHEDULED'; nextDispatchAt: Date } | { kind: 'STALE_OR_CLAIMED' };
+  | { kind: 'RETRY_SCHEDULED'; nextDispatchAt: Date; eventRecorded: boolean }
+  | { kind: 'STALE_OR_CLAIMED' };
 
 export interface DispatchRepositoryFaultHooks {
   onBeforeOfferExpireEvent?: () => Promise<void>;
@@ -430,6 +433,8 @@ export class DispatchRepository {
     expectedDispatchRound: number;
     expectedVersion: number;
     delayMs: number;
+    reason: DispatchRetryReason;
+    searchTruncated: boolean;
   }): Promise<ScheduleRetryResult> {
     const orderId = input.orderId.toLowerCase();
     const delaySeconds = Math.max(0.05, input.delayMs / 1000);
@@ -483,7 +488,49 @@ export class DispatchRepository {
         if (!row) {
           return { kind: 'STALE_OR_CLAIMED' };
         }
-        return { kind: 'RETRY_SCHEDULED', nextDispatchAt: row.next_dispatch_at };
+
+        const latestDispatchEvents = await tx.$queryRaw<
+          Array<{ id: number; type: string; data: unknown }>
+        >(Prisma.sql`
+          SELECT id, type, data
+          FROM order_events
+          WHERE order_id = ${orderId}::uuid
+            AND type IN ('DISPATCH_WAITING', 'OFFER_CREATED', 'OFFER_EXPIRED')
+          ORDER BY id DESC
+          LIMIT 1
+        `);
+
+        const latest = latestDispatchEvents[0];
+        const latestData =
+          latest && latest.data && typeof latest.data === 'object' && !Array.isArray(latest.data)
+            ? (latest.data as Record<string, unknown>)
+            : null;
+        const isIdenticalWaiting =
+          latest?.type === 'DISPATCH_WAITING' &&
+          latestData !== null &&
+          latestData['reason'] === input.reason &&
+          latestData['search_truncated'] === input.searchTruncated;
+
+        let eventRecorded = false;
+        if (!isIdenticalWaiting) {
+          await tx.orderEvent.create({
+            data: {
+              orderId,
+              type: 'DISPATCH_WAITING',
+              data: {
+                reason: input.reason,
+                search_truncated: input.searchTruncated,
+              },
+            },
+          });
+          eventRecorded = true;
+        }
+
+        return {
+          kind: 'RETRY_SCHEDULED',
+          nextDispatchAt: row.next_dispatch_at,
+          eventRecorded,
+        };
       }),
     );
   }

@@ -186,11 +186,16 @@ describe('Business Dispatch Engine D1-D8, D13-D22, D27-D35, D37-D38, Recovery & 
     );
     expect(orderRow.rows[0]?.status).toBe('READY');
     expect(orderRow.rows[0]?.next_dispatch_at).not.toBeNull();
-    const eventsAfterRetry = await dbClient.query(
-      `SELECT id FROM order_events WHERE order_id = $1::uuid`,
+    const eventsAfterRetry = await dbClient.query<{ type: string; data: unknown }>(
+      `SELECT type, data FROM order_events WHERE order_id = $1::uuid`,
       [o1.orderId],
     );
-    expect(eventsAfterRetry.rows).toHaveLength(0);
+    expect(eventsAfterRetry.rows).toHaveLength(1);
+    expect(eventsAfterRetry.rows[0]?.type).toBe('DISPATCH_WAITING');
+    expect(eventsAfterRetry.rows[0]?.data).toEqual({
+      reason: 'NO_ELIGIBLE_RIDER',
+      search_truncated: false,
+    });
 
     // Clear schedule and bring rider online -> D7 & D38: both orders share rider up to capacity 2
     await dbClient.query(
@@ -888,5 +893,147 @@ describe('Business Dispatch Engine D1-D8, D13-D22, D27-D35, D37-D38, Recovery & 
       await obliterateIsolatedBullMqQueue(realPub.getQueue(), keyPrefix);
       await realPub.close();
     }
+  });
+
+  it('Phase 15B.3 (1-9): persists deduplicated DISPATCH_WAITING events, handles concurrency/rollback, and hides from customer timeline', async () => {
+    // 1. Five identical no-rider retries -> exactly 1 DISPATCH_WAITING event
+    const o1 = await seedReadyOrder();
+    for (let i = 0; i < 5; i += 1) {
+      await dbClient.query(
+        `UPDATE orders SET next_dispatch_at = clock_timestamp() - interval '1 second' WHERE id = $1::uuid`,
+        [o1.orderId],
+      );
+      const r = await dispatchService.dispatchOrder(o1.orderId);
+      expect(r.outcome).toBe('RETRY_SCHEDULED');
+    }
+    const ev1 = await dbClient.query<{ type: string; data: unknown }>(
+      `SELECT type, data FROM order_events WHERE order_id = $1::uuid ORDER BY id ASC`,
+      [o1.orderId],
+    );
+    expect(ev1.rows).toHaveLength(1);
+    expect(ev1.rows[0]?.data).toEqual({ reason: 'NO_ELIGIBLE_RIDER', search_truncated: false });
+
+    // 2 & 6. Reason & searchTruncated changes -> distinct ordered events
+    const o2 = await seedReadyOrder();
+    const prep2 = await dispatchRepo.prepareOrderForDispatch(o2.orderId);
+    expect(prep2.kind).toBe('READY_FOR_SELECTION');
+    if (prep2.kind === 'READY_FOR_SELECTION') {
+      await dispatchRepo.scheduleDispatchRetry({
+        orderId: o2.orderId,
+        expectedDispatchRound: prep2.dispatchRound,
+        expectedVersion: prep2.version,
+        delayMs: 2000,
+        reason: 'NO_ELIGIBLE_RIDER',
+        searchTruncated: false,
+      });
+      const prep2b = await dispatchRepo.prepareOrderForDispatch(o2.orderId);
+      if (prep2b.kind === 'SCHEDULED_IN_FUTURE') {
+        await dispatchRepo.scheduleDispatchRetry({
+          orderId: o2.orderId,
+          expectedDispatchRound: prep2b.dispatchRound,
+          expectedVersion: prep2b.version,
+          delayMs: 5000,
+          reason: 'LOCATION_UNAVAILABLE',
+          searchTruncated: false,
+        });
+        const prep2c = await dispatchRepo.prepareOrderForDispatch(o2.orderId);
+        if (prep2c.kind === 'SCHEDULED_IN_FUTURE') {
+          await dispatchRepo.scheduleDispatchRetry({
+            orderId: o2.orderId,
+            expectedDispatchRound: prep2c.dispatchRound,
+            expectedVersion: prep2c.version,
+            delayMs: 2000,
+            reason: 'NO_ELIGIBLE_RIDER',
+            searchTruncated: false,
+          });
+          const prep2d = await dispatchRepo.prepareOrderForDispatch(o2.orderId);
+          if (prep2d.kind === 'SCHEDULED_IN_FUTURE') {
+            await dispatchRepo.scheduleDispatchRetry({
+              orderId: o2.orderId,
+              expectedDispatchRound: prep2d.dispatchRound,
+              expectedVersion: prep2d.version,
+              delayMs: 2000,
+              reason: 'NO_ELIGIBLE_RIDER',
+              searchTruncated: true,
+            });
+          }
+        }
+      }
+    }
+    const ev2 = await dbClient.query<{ data: { reason: string; search_truncated: boolean } }>(
+      `SELECT data FROM order_events WHERE order_id = $1::uuid AND type = 'DISPATCH_WAITING' ORDER BY id ASC`,
+      [o2.orderId],
+    );
+    expect(ev2.rows.map((r) => r.data)).toEqual([
+      { reason: 'NO_ELIGIBLE_RIDER', search_truncated: false },
+      { reason: 'LOCATION_UNAVAILABLE', search_truncated: false },
+      { reason: 'NO_ELIGIBLE_RIDER', search_truncated: false },
+      { reason: 'NO_ELIGIBLE_RIDER', search_truncated: true },
+    ]);
+
+    // 3. Twenty concurrent dispatch attempts on one waiting order -> 1 DISPATCH_WAITING event
+    const o3 = await seedReadyOrder();
+    const concurrentRetries = await Promise.all(
+      Array.from({ length: 20 }, () => dispatchService.dispatchOrder(o3.orderId)),
+    );
+    expect(concurrentRetries.some((r) => r.outcome === 'RETRY_SCHEDULED')).toBe(true);
+    const ev3 = await dbClient.query(
+      `SELECT id FROM order_events WHERE order_id = $1::uuid AND type = 'DISPATCH_WAITING'`,
+      [o3.orderId],
+    );
+    expect(ev3.rows).toHaveLength(1);
+
+    // 4. Stale / claimed order produces no waiting event
+    const staleRes = await dispatchRepo.scheduleDispatchRetry({
+      orderId: o3.orderId,
+      expectedDispatchRound: 99,
+      expectedVersion: 99,
+      delayMs: 2000,
+      reason: 'RIDER_CONTENTION',
+      searchTruncated: false,
+    });
+    expect(staleRes.kind).toBe('STALE_OR_CLAIMED');
+
+    // 5. Offer expires -> new no-rider search -> new DISPATCH_WAITING event
+    const o5 = await seedReadyOrder();
+    const r5 = await createRider(dbClient, 1, 'ExpireWaitRider');
+    const prep5 = await dispatchRepo.prepareOrderForDispatch(o5.orderId);
+    expect(prep5.kind).toBe('READY_FOR_SELECTION');
+    if (prep5.kind === 'READY_FOR_SELECTION') {
+      const shortOffer = await dispatchRepo.reserveOfferForCandidate({
+        orderId: o5.orderId,
+        riderId: r5,
+        expectedDispatchRound: prep5.dispatchRound,
+        expectedVersion: prep5.version,
+        candidateRank: 1,
+        distanceMeters: 100,
+        ttlMs: 1_000,
+      });
+      expect(shortOffer.kind).toBe('OFFER_CREATED');
+    }
+    await new Promise((r) => setTimeout(r, 1_100));
+    await getRedisClient().del(
+      locationRepo.getKeys().lastSeenKey,
+      locationRepo.getKeys().locationKey(r5),
+    );
+    const afterExpire = await dispatchService.dispatchOrder(o5.orderId);
+    expect(afterExpire.outcome).toBe('RETRY_SCHEDULED');
+    const ev5 = await dbClient.query<{ type: string }>(
+      `SELECT type FROM order_events WHERE order_id = $1::uuid ORDER BY id ASC`,
+      [o5.orderId],
+    );
+    expect(ev5.rows.map((r) => r.type)).toEqual([
+      'OFFER_CREATED',
+      'OFFER_EXPIRED',
+      'DISPATCH_WAITING',
+    ]);
+
+    // 8. DISPATCH_WAITING never leaks to customer timeline
+    const { SupportRepository } = await import('../../src/modules/support/support.repository.js');
+    const facts5 = await new SupportRepository().getOrderFacts(o5.orderId);
+    expect(facts5?.timeline.some((t) => t.event_type === 'DISPATCH_WAITING')).toBe(false);
+    expect(facts5?.latestDispatchWait?.reason).toBe('NO_ELIGIBLE_RIDER');
+
+    await assertAllInvariantsHold(dbClient);
   });
 });

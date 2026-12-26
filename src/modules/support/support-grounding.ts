@@ -417,8 +417,8 @@ export function renderCustomerDelayExplanation(input: {
         : 'We are reassigning your order to another delivery rider.';
     case 'NO_RIDER_AVAILABLE':
       return isHinglishOrHindi
-        ? 'Hum abhi bhi delivery rider dhoondh rahe hain. Intezaar ka exact reason confirm nahi hai.'
-        : 'We are still looking for a delivery rider. The exact reason for the wait is not confirmed.';
+        ? 'Latest search mein restaurant ke paas koi available delivery rider nahi mila. Hum automatically dobara check kar rahe hain.'
+        : 'Our latest search found no available delivery rider near the restaurant. We are checking again automatically.';
     case 'RIDER_TO_RESTAURANT_DELAY':
       return isHinglishOrHindi
         ? 'Assigned rider ko restaurant pahunchne mein expected se zyada samay lag raha hai.'
@@ -443,14 +443,33 @@ export function renderCustomerDelayExplanation(input: {
   }
 }
 
+export function shouldIncludePaymentSection(
+  intent: SupportIntent,
+  order: Pick<SupportOrderFacts, 'paymentStatus'>,
+): boolean {
+  if (intent === 'PAYMENT_REFUND' || intent === 'CANCELLATION') {
+    return true;
+  }
+  return order.paymentStatus === 'PENDING';
+}
+
+export function shouldIncludeRefundSection(
+  intent: SupportIntent,
+  order: Pick<SupportOrderFacts, 'status'>,
+): boolean {
+  return intent === 'PAYMENT_REFUND' || intent === 'CANCELLATION' || order.status === 'CANCELLED';
+}
+
 export function renderAuthoritativeSupportAnswer(input: {
   plan: LlmStructuredPlan;
   order: SupportOrderFacts;
   riderLocation: SupportRiderLocationFacts;
   eta: SupportEtaFacts;
   delay: SupportDelayClassification;
+  intent?: SupportIntent;
 }): string {
   const { plan, order, riderLocation, eta, delay } = input;
+  const effectiveIntent = input.intent ?? plan.intent;
   const parts: string[] = [];
   const sections = new Set(plan.factual_sections);
   const isHinglishOrHindi = plan.language === 'hinglish' || plan.language === 'hi';
@@ -462,7 +481,7 @@ export function renderAuthoritativeSupportAnswer(input: {
         ? 'Aapka order successfully deliver ho chuka hai. Live rider tracking ab band ho gayi hai.'
         : 'Your order has been delivered successfully. Live rider tracking has ended.',
     );
-    if (sections.has('PAYMENT')) {
+    if (sections.has('PAYMENT') && shouldIncludePaymentSection(effectiveIntent, order)) {
       parts.push(
         isHinglishOrHindi
           ? order.paymentStatus === 'SUCCEEDED'
@@ -525,7 +544,7 @@ export function renderAuthoritativeSupportAnswer(input: {
     parts.push(statusMap[order.status]);
   }
 
-  if (sections.has('PAYMENT')) {
+  if (sections.has('PAYMENT') && shouldIncludePaymentSection(effectiveIntent, order)) {
     if (isHinglishOrHindi) {
       parts.push(
         order.paymentStatus === 'SUCCEEDED'
@@ -541,7 +560,7 @@ export function renderAuthoritativeSupportAnswer(input: {
     }
   }
 
-  if (sections.has('REFUND')) {
+  if (sections.has('REFUND') && shouldIncludeRefundSection(effectiveIntent, order)) {
     if (order.paymentStatus === 'PENDING') {
       parts.push(
         isHinglishOrHindi

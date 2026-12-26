@@ -234,6 +234,8 @@ export class DispatchService {
           expectedDispatchRound: prep.dispatchRound,
           expectedVersion: prep.version,
           delayMs,
+          reason: 'LOCATION_UNAVAILABLE',
+          searchTruncated: false,
         });
         if (retryRes.kind === 'STALE_OR_CLAIMED') {
           return { outcome: 'STALE_OR_CLAIMED' };
@@ -265,6 +267,8 @@ export class DispatchService {
         expectedDispatchRound: prep.dispatchRound,
         expectedVersion: prep.version,
         delayMs,
+        reason: 'NO_ELIGIBLE_RIDER',
+        searchTruncated,
       });
       if (retryRes.kind === 'STALE_OR_CLAIMED') {
         return { outcome: 'STALE_OR_CLAIMED' };
@@ -400,6 +404,8 @@ export class DispatchService {
         expectedDispatchRound: prep.dispatchRound,
         expectedVersion: prep.version,
         delayMs,
+        reason: 'LOCATION_UNAVAILABLE',
+        searchTruncated,
       });
       if (retryRes.kind === 'STALE_OR_CLAIMED') {
         return { outcome: 'STALE_OR_CLAIMED' };
@@ -429,6 +435,8 @@ export class DispatchService {
       expectedDispatchRound: prep.dispatchRound,
       expectedVersion: prep.version,
       delayMs,
+      reason: 'RIDER_CONTENTION',
+      searchTruncated,
     });
     if (retryRes.kind === 'STALE_OR_CLAIMED') {
       return { outcome: 'STALE_OR_CLAIMED' };

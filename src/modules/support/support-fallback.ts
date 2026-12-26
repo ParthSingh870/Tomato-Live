@@ -1,4 +1,8 @@
-import { detectQuestionLanguage, renderCustomerDelayExplanation } from './support-grounding.js';
+import {
+  detectQuestionLanguage,
+  renderCustomerDelayExplanation,
+  shouldIncludePaymentSection,
+} from './support-grounding.js';
 import type {
   SupportDelayClassification,
   SupportEtaFacts,
@@ -19,6 +23,8 @@ export function buildDeterministicFallbackAnswer(input: {
   const lang = question ? detectQuestionLanguage(question) : 'en';
   const isHinglish = lang === 'hinglish' || lang === 'hi';
 
+  const effectiveIntent = intent ?? 'ORDER_STATUS';
+  const includePayment = shouldIncludePaymentSection(effectiveIntent, order);
   const paymentNote =
     order.paymentStatus === 'SUCCEEDED'
       ? isHinglish
@@ -27,11 +33,12 @@ export function buildDeterministicFallbackAnswer(input: {
       : isHinglish
         ? 'Abhi koi successful payment record nahi hua hai.'
         : 'No successful payment has been recorded yet.';
+  const paymentPhrase = includePayment ? ` ${paymentNote}` : '';
 
   if (order.status === 'DELIVERED') {
     return isHinglish
-      ? `Aapka order deliver ho chuka hai. ${paymentNote}`
-      : `Your order has been delivered. ${paymentNote}`;
+      ? `Aapka order deliver ho chuka hai.${paymentPhrase}`
+      : `Your order has been delivered.${paymentPhrase}`;
   }
 
   if (order.status === 'CANCELLED') {
@@ -66,8 +73,8 @@ export function buildDeterministicFallbackAnswer(input: {
           : ' Restaurant acceptance is taking longer than usual.'
         : '';
     return isHinglish
-      ? `Aapka order place ho gaya hai aur restaurant confirmation ka wait kar raha hai. ${paymentNote}${delayNote}`
-      : `Your order has been placed and is awaiting restaurant confirmation. ${paymentNote}${delayNote}`;
+      ? `Aapka order place ho gaya hai aur restaurant confirmation ka wait kar raha hai.${paymentPhrase}${delayNote}`
+      : `Your order has been placed and is awaiting restaurant confirmation.${paymentPhrase}${delayNote}`;
   }
 
   if (order.status === 'ACCEPTED') {
@@ -86,8 +93,8 @@ export function buildDeterministicFallbackAnswer(input: {
           : ' Preparation is taking longer than the usual estimate.'
         : '';
     return isHinglish
-      ? `Restaurant ne order accept kar liya hai aur taiyaar ho raha hai. ${paymentNote}${etaNote}${delayNote}`
-      : `Your order has been accepted by the restaurant and is being prepared. ${paymentNote}${etaNote}${delayNote}`;
+      ? `Restaurant ne order accept kar liya hai aur taiyaar ho raha hai.${paymentPhrase}${etaNote}${delayNote}`
+      : `Your order has been accepted by the restaurant and is being prepared.${paymentPhrase}${etaNote}${delayNote}`;
   }
 
   if (order.status === 'READY') {
@@ -115,16 +122,16 @@ export function buildDeterministicFallbackAnswer(input: {
               : 'Earlier rider offers expired without acceptance and reassignment is queued.';
       } else if (delay.delayReason === 'NO_RIDER_AVAILABLE') {
         dispatchNote = isHinglish
-          ? 'Possible delay: koi eligible rider abhi accept nahi kar paya hai; dispatch retry kar raha hai.'
-          : 'Possible rider availability delay: dispatch retries are scheduled with no active offer.';
+          ? 'Latest search mein restaurant ke paas koi available delivery rider nahi mila. Hum automatically dobara check kar rahe hain.'
+          : 'Our latest search found no available delivery rider near the restaurant. We are checking again automatically.';
       } else if (delay.delayReason === 'UNKNOWN') {
         dispatchNote = isHinglish
           ? 'Rider abhi assign nahi hua hai; dispatch availability confirm nahi ho saki.'
           : 'A rider has not yet been assigned; dispatch or rider availability could not be confirmed.';
       }
       return isHinglish
-        ? `Aapka order restaurant par ready hai. ${paymentNote} ${dispatchNote}${etaNote}`
-        : `Your order is ready at the restaurant. ${paymentNote} ${dispatchNote}${etaNote}`;
+        ? `Aapka order restaurant par ready hai.${paymentPhrase} ${dispatchNote}${etaNote}`
+        : `Your order is ready at the restaurant.${paymentPhrase} ${dispatchNote}${etaNote}`;
     }
 
     let locNote = isHinglish
@@ -138,14 +145,18 @@ export function buildDeterministicFallbackAnswer(input: {
       locNote = isHinglish
         ? 'Ek rider assign hai, lekin unka live GPS signal stale hai.'
         : 'A rider is assigned, though their live GPS signal is currently stale.';
+    } else if (riderLocation.locationStatus === 'NEVER_RECEIVED') {
+      locNote = isHinglish
+        ? 'Ek rider assign hai, lekin unki current live location abhi unavailable hai.'
+        : 'A rider is assigned, though their current live location is unavailable.';
     } else if (delay.delayReason === 'RIDER_TO_RESTAURANT_DELAY') {
       locNote = isHinglish
         ? 'Rider 10 minutes se zyada pehle assign hua tha aur pickup pending hai.'
         : 'A rider was assigned over 10 minutes ago and pickup is still pending.';
     }
     return isHinglish
-      ? `Aapka order restaurant par ready hai. ${paymentNote} ${locNote}${etaNote}`
-      : `Your order is ready at the restaurant. ${paymentNote} ${locNote}${etaNote}`;
+      ? `Aapka order restaurant par ready hai.${paymentPhrase} ${locNote}${etaNote}`
+      : `Your order is ready at the restaurant.${paymentPhrase} ${locNote}${etaNote}`;
   }
 
   // PICKED_UP
@@ -169,16 +180,25 @@ export function buildDeterministicFallbackAnswer(input: {
     transitNote = isHinglish
       ? 'Aapka order pick up ho gaya hai, lekin rider GPS signal abhi stale hai.'
       : 'Your order has been picked up, though the rider GPS signal is currently stale.';
+  } else if (riderLocation.locationStatus === 'NEVER_RECEIVED') {
+    transitNote = isHinglish
+      ? 'Aapka order pick up ho gaya hai, lekin rider ki current live location abhi unavailable hai.'
+      : "Your order has been picked up, though the rider's current live location is unavailable.";
   } else if (riderLocation.approxDistanceKm !== null) {
     transitNote = isHinglish
       ? `Aapka order pick up ho gaya hai aur lagbhag ${String(riderLocation.approxDistanceKm)} km door hai.`
       : `Your order has been picked up and is approximately ${String(riderLocation.approxDistanceKm)} km away.`;
   }
 
+  const alreadyExplainedGps =
+    delay.delayReason === 'RIDER_GPS_STALE' &&
+    (riderLocation.locationStatus === 'OFFLINE' ||
+      riderLocation.locationStatus === 'NEVER_RECEIVED');
+
   const delayDetail =
-    intent === 'DELAY_INQUIRY'
+    intent === 'DELAY_INQUIRY' && !alreadyExplainedGps
       ? ` ${renderCustomerDelayExplanation({ delay, riderLocation, isHinglishOrHindi: isHinglish })}`
       : '';
 
-  return `${transitNote} ${paymentNote}${etaNote}${delayDetail}`;
+  return `${transitNote}${paymentPhrase}${etaNote}${delayDetail}`;
 }

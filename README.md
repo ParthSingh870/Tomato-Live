@@ -5,9 +5,9 @@ Competition-grade, concurrency-safe food delivery backend for **AccioJob India A
 - **Live Production API:** https://tomato-live-production-ba402b1d.up.railway.app
 - **Live Swagger UI (`/docs`):** https://tomato-live-production-ba402b1d.up.railway.app/docs
 - **OpenAPI 3.0.3 JSON:** https://tomato-live-production-ba402b1d.up.railway.app/openapi.json
-- **Architecture Deep Dive:** [ARCHITECTURE.md](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/ARCHITECTURE.md)
-- **Performance Evidence:** [docs/performance-evidence.md](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/docs/performance-evidence.md)
-- **AI Usage Log:** [docs/ai-usage-log.md](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/docs/ai-usage-log.md)
+- **Architecture Deep Dive:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Performance Evidence:** [docs/performance-evidence.md](docs/performance-evidence.md) and [evidence/README.md](evidence/README.md)
+- **AI Usage Log:** [docs/ai-usage-log.md](docs/ai-usage-log.md)
 
 ---
 
@@ -15,11 +15,11 @@ Competition-grade, concurrency-safe food delivery backend for **AccioJob India A
 
 Food delivery backends fail under concurrency when multiple workers or riders race for the same order, when GPS updates drop or lag, or when AI support chatbots hallucinate statuses and ETAs. **Tomato Live** solves this with:
 
-1. **PostgreSQL-enforced invariants** (`60` `CHECK` constraints, `4` PL/pgSQL triggers, partial unique index `dispatch_offers_one_active_claim_per_order`, and strict `Order -> DispatchOffer -> Rider` lock ordering) guaranteeing **zero double assignments** and **zero rider capacity violations**.
+1. **PostgreSQL-enforced invariants** (`60` `CHECK` constraints, `4` PL/pgSQL triggers, nullable composite unique constraint `dispatch_offers_one_active_claim_per_order`, and strict `Order -> DispatchOffer -> Rider` lock ordering) guaranteeing **zero double assignments** and **zero rider capacity violations**.
 2. **Redis GEO + 60s offline exclusion** via atomic Lua ingestion (`POST /api/riders/:id/location`) and Haversine distance recomputation.
 3. **BullMQ asynchronous dispatch + 1-second PostgreSQL reconciler** (`src/worker.ts`) handling 30-second offer expiration, fair `last_offered_at` rider rotation, and crash recovery.
 4. **Real-time SSE tracking & dynamic EWMA ETA** (`GET /api/orders/:id/track`) with backpressure coalescing, `Last-Event-ID` snapshot recovery, and terminal rider-GPS privacy (`rider: null` after delivery/cancellation).
-5. **Grounded single-turn Gemini AI support** (`POST /api/support/ask`) using `@google/genai@3.12.0` (`gemini-3.1-flash-lite`) for read-only tool selection (`retryOptions: { attempts: 1 }`), deterministic delay classification (`RIDER_GPS_STALE`, etc.), and server-rendered factual responses.
+5. **Grounded single-turn Gemini AI support** (`POST /api/support/ask`) using `@google/genai@3.12.0` (`gemini-3.1-flash-lite`) for read-only tool selection (`retryOptions: { attempts: 1 }`), deterministic delay classification, and server-rendered factual responses.
 
 ---
 
@@ -42,7 +42,7 @@ Tomato Live runs as two stateless Node.js processes backed by PostgreSQL 16 and 
 - **API Process (`src/server.ts`)**: Serves REST & SSE endpoints, validates auth/RBAC, executes order/payment/offer-acceptance transactions, publishes `READY` dispatch jobs to BullMQ, and broadcasts tracking events over Redis Pub/Sub.
 - **Worker Process (`src/worker.ts`)**: Runs the BullMQ `tl-dispatch` consumer and the 1-second PostgreSQL `DispatchReconciler` for overdue offer expiration (`30s` TTL) and orphan/retry recovery.
 
-See [ARCHITECTURE.md](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/ARCHITECTURE.md) for Mermaid system, sequence, state-machine, and ER diagrams.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for Mermaid system, sequence, state-machine, and ER diagrams.
 
 ---
 
@@ -99,7 +99,7 @@ npm run worker
 
 ### Environment Variables (`.env.example`)
 
-All configuration is validated at startup by `src/config/env.ts` (Zod). Key groups in [`.env.example`](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/.env.example):
+All configuration is validated at startup by `src/config/env.ts` (Zod). Key groups in [`.env.example`](.env.example):
 
 - **Core & Database:** `NODE_ENV`, `PORT`, `LOG_LEVEL`, `DATABASE_URL`, `DATABASE_POOL_MAX`, `TEST_DATABASE_URL` (fail-closed isolated test DB `tomato_live_test`), `POSTGRES_*`
 - **Redis:** `REDIS_URL`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_KEY_PREFIX`
@@ -115,8 +115,8 @@ All configuration is validated at startup by `src/config/env.ts` (Zod). Key grou
 | Method | Path                                     | Auth / Role                                                | Description                                                                             |
 | ------ | ---------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `GET`  | `/`                                      | Public                                                     | Service metadata                                                                        |
-| `GET`  | `/health`                                | Public                                                     | Liveness probe (`200`)                                                                  |
-| `GET`  | `/ready`                                 | Public                                                     | Readiness probe (`SELECT 1` + Redis `PING`, `200` or `503`)                             |
+| `GET`  | `/health`                                | Public                                                     | Liveness check (`200`)                                                                  |
+| `GET`  | `/ready`                                 | Public                                                     | Readiness check (`SELECT 1` + Redis `PING`, `200` or `503`)                             |
 | `GET`  | `/docs`                                  | Public                                                     | Swagger UI OpenAPI documentation                                                        |
 | `GET`  | `/openapi.json`                          | Public                                                     | OpenAPI 3.0.3 specification                                                             |
 | `POST` | `/api/auth/login`                        | Public                                                     | Email/password login -> HS256 JWT                                                       |
@@ -128,7 +128,7 @@ All configuration is validated at startup by `src/config/env.ts` (Zod). Key grou
 | `POST` | `/api/orders/:id/status`                 | Role-guarded                                               | State transition (`ACCEPTED`, `READY`, `PICKED_UP`, `DELIVERED`, `CANCELLED`)           |
 | `POST` | `/api/payments/webhook`                  | `X-Signature` HMAC-SHA256                                  | Raw-body payment webhook with `PaymentEvent` deduplication                              |
 | `POST` | `/api/riders/:id/location`               | `RIDER` (self)                                             | High-frequency GPS ingestion into Redis GEO                                             |
-| `GET`  | `/api/riders/:id/offers`                 | `RIDER` (self), `ADMIN`                                    | List unexpired `PENDING` dispatch offers                                                |
+| `GET`  | `/api/riders/:id/offers`                 | `RIDER` (self)                                             | List unexpired `PENDING` dispatch offers                                                |
 | `POST` | `/api/riders/:id/offers/:offerId/accept` | `RIDER` (self)                                             | Atomic offer acceptance & capacity transfer                                             |
 | `GET`  | `/api/orders/:id/track`                  | `CUSTOMER` (owner), `ADMIN`                                | Real-time SSE tracking (`snapshot`, `status`, `assigned`, `location`, `eta`, `offline`) |
 | `POST` | `/api/support/ask`                       | `CUSTOMER` (owner), `ADMIN`                                | Grounded single-turn Gemini AI support + deterministic fallback                         |
@@ -141,13 +141,40 @@ All configuration is validated at startup by `src/config/env.ts` (Zod). Key grou
 ### Authentication & Role Behavior
 
 - Passwords use `scrypt`; JWTs use HS256 (`jose`) with `sub`, `role`, `iss`, `aud`, `jti`, `exp`.
-- Roles (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`) are enforced by `authenticate` and `requireRoles` / `requireSelfOrAdmin`.
+- Roles (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`) are enforced by `authenticate` and `requireRoles`.
+
+### Order Creation & Menu Compatibility (`POST /api/orders`)
+
+1. Discover valid `menu_item_id` and `name` values via `GET /api/restaurants/:id/menu` (evaluation restaurants from `POST /api/eval/actors` seed `"Veg Thali"`, `"Paneer Roll"`, and `"Masala Chai"`).
+2. Send `POST /api/orders` with `Authorization: Bearer <customer_jwt>` and `Idempotency-Key: <unique-ascii-key>`:
+
+```json
+{
+  "restaurant_id": "<restaurant-uuid>",
+  "items": [{ "menu_item_id": "<menu-item-uuid>", "quantity": 2 }],
+  "delivery_location": { "lat": 25.612, "lng": 85.123 }
+}
+```
+
+Or by evaluation menu item name:
+
+```json
+{
+  "restaurant_id": "<restaurant-uuid>",
+  "items": [
+    { "name": "Veg Thali", "quantity": 1 },
+    { "name": "Masala Chai", "quantity": 2 }
+  ]
+}
+```
+
+3. The server computes `order.total` from authoritative menu prices (ignoring any client-supplied price). Pass the returned `order.total` as `data.amount` in `POST /api/payments/webhook`.
 
 ### Order State Machine & Cancellation Rules
 
-- Legal transitions: `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED`.
+- Legal transitions: `PLACED -> ACCEPTED` (`RESTAURANT`), `ACCEPTED -> READY` (`RESTAURANT`), `READY -> PICKED_UP` (`RIDER`), `PICKED_UP -> DELIVERED` (`RIDER`).
 - `PLACED -> ACCEPTED` requires `payment_status === 'SUCCEEDED'` (`409` otherwise).
-- Cancellation (`CANCELLED`): allowed by `CUSTOMER`, `RESTAURANT`, or `ADMIN` from `PLACED`, `ACCEPTED`, or `READY`; allowed by `ADMIN` only from `PICKED_UP`. Cancelling a paid order sets `refund_status = 'REQUIRED'` and releases any active rider capacity.
+- Cancellation (`CANCELLED`): allowed by `CUSTOMER`, `RESTAURANT`, or `ADMIN` from `PLACED`, `ACCEPTED`, or `READY` only; cancellation after `PICKED_UP` is **not** permitted. Cancelling a paid order sets `refund_status = 'REQUIRED'` and releases any active rider capacity.
 
 ### Payment Webhook Signing (`POST /api/payments/webhook`)
 
@@ -175,38 +202,38 @@ All configuration is validated at startup by `src/config/env.ts` (Zod). Key grou
 
 ## Feature Status (AccioJob Requirements)
 
-| Requirement                               | Status              | Production / Local Verification                                                                                                                                                              |
-| ----------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **M1** Auth, RBAC & Eval Actors           | **Verified**        | Production `POST /api/eval/actors`, `401`/`403`/`400` checks, `auth.test.ts`, `evaluation.test.ts`                                                                                           |
-| **M2** Orders, Pricing & Idempotency      | **Verified**        | Production & `orders.test.ts` (server pricing, `Idempotency-Key`, payment gate, legal/illegal transitions)                                                                                   |
-| **M3** Rider Location & Offline Detection | **Verified**        | Production 65s offline rider exclusion (`0` offers to offline closer rider; `813 ms` to online rider)                                                                                        |
-| **M4** Async Dispatch & Capacity          | **Verified**        | Production 30s expiry + `409 OFFER_EXPIRED` + reassignment; `300/300` orders with `0` double assignments                                                                                     |
-| **M5** Real-Time SSE & Dynamic ETA        | **Verified**        | Production `605,809 ms` (10+ min) continuous SSE stream (`212` events, `40` heartbeats, `0` drops)                                                                                           |
-| **M6** Signed Payment Webhooks            | **Verified**        | Production `200` valid, `401` forged/stale, `409 DUPLICATE_PAYMENT_EVENT`, `test:payments`                                                                                                   |
-| **M7** Grounded AI Support & Delays       | **Verified**        | Production `4/4` `source: "llm"` (`gemini-3.1-flash-lite`), `RIDER_GPS_STALE` in `/api/support/ask` & `/api/admin/delays`                                                                    |
-| **G1** Zero Double Assignment & Capacity  | **Verified**        | Production 300-order benchmark (`0` double assignments, `0` capacity violations) + `test:race` S1–S11                                                                                        |
-| **G2** 200 Orders / 100 Moving Riders     | **Verified**        | Local simulator `npm run simulate -- --scenario A` (`200/200` delivered, `0` violations)                                                                                                     |
-| **Bonus — Rate Limiting**                 | **Verified**        | Atomic Redis Lua (`20` req / `60s` per user on `/api/support/ask`); production `#20 -> 200`, `#21 -> 429 RATE_LIMIT_EXCEEDED` (`0` Gemini calls on reject) + local concurrent `test:support` |
-| **Bonus — OpenAPI, Reconciler, Docker**   | **Verified**        | Swagger `/docs`, 1s `DispatchReconciler`, multi-stage `Dockerfile`, `verify:prod-containers`                                                                                                 |
-| **Bonus — Route Batching & Surge**        | **Not Implemented** | Intentionally skipped before submission to preserve M4/M5/G1/G2 stability (`capacity: 2` concurrent orders supported)                                                                        |
+| Requirement                                   | Status              | Production / Local Verification                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **M1** Auth, RBAC & Eval Actors               | **Verified**        | Production `POST /api/eval/actors`, `401`/`403`/`400` checks, `auth.test.ts`, `evaluation.test.ts`                                                                                                                                                                                                                                              |
+| **M2** Orders, Pricing & Idempotency          | **Verified**        | Production & `orders.test.ts` (server pricing, `Idempotency-Key`, payment gate, legal/illegal transitions)                                                                                                                                                                                                                                      |
+| **M3** Rider Location & Offline Detection     | **Verified**        | Production 65s offline rider exclusion (`0` offers to offline closer rider; `813 ms` to online rider)                                                                                                                                                                                                                                           |
+| **M4** Async Dispatch & Capacity              | **Verified**        | Production 30s expiry + `409 OFFER_EXPIRED` + reassignment; `300/300` orders with `0` double assignments                                                                                                                                                                                                                                        |
+| **M5** Real-Time SSE & Dynamic ETA            | **Verified**        | Production `605,809 ms` (10+ min) continuous SSE stream (`212` events, `40` heartbeats, `0` drops)                                                                                                                                                                                                                                              |
+| **M6** Signed Payment Webhooks                | **Verified**        | Production `200` valid, `401` forged/stale, `409 DUPLICATE_PAYMENT_EVENT`, `test:payments`                                                                                                                                                                                                                                                      |
+| **M7** Grounded AI Support & Delays           | **Verified**        | Production `4/4` `source: "llm"` (`gemini-3.1-flash-lite`), `RIDER_GPS_STALE` in `/api/support/ask` & `/api/admin/delays`                                                                                                                                                                                                                       |
+| **G1** Zero Double Assignment & Capacity      | **Verified**        | Production 300-order benchmark (`0` double assignments, `0` capacity violations) + `test:race` S1–S11                                                                                                                                                                                                                                           |
+| **G2** 200 Orders / 100 Moving Riders         | **Verified**        | Local simulator `npm run simulate -- --scenario A` (`200/200` delivered, `0` violations)                                                                                                                                                                                                                                                        |
+| **Bonus — Rate Limiting**                     | **Verified**        | Atomic Redis Lua (`20` req / `60s` per user on `/api/support/ask`, configurable via `AI_SUPPORT_RATE_LIMIT_MAX` / `AI_SUPPORT_RATE_LIMIT_WINDOW_SECONDS`); production `#20 -> 200`, `#21 -> 429 RATE_LIMIT_EXCEEDED` (`0` Gemini calls on reject) + local concurrent `test:support` (`Retry-After` integer TTL header added & verified locally) |
+| **Engineering — OpenAPI, Reconciler, Docker** | **Verified**        | Swagger `/docs`, 1s `DispatchReconciler`, multi-stage `Dockerfile`, `verify:prod-containers`                                                                                                                                                                                                                                                    |
+| **Bonus — Route Batching & Surge**            | **Not Implemented** | Intentionally skipped before submission to preserve M4/M5/G1/G2 stability (`capacity: 2` concurrent orders supported)                                                                                                                                                                                                                           |
 
 ---
 
 ## Verified Performance Evidence
 
-- **Production 300-Order / 100-Rider Benchmark ([phase10e_benchmark-2026-12-25T15-43-43Z.json](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/tmp/phase10e_benchmark-2026-12-25T15-43-43Z.json)):**
-  - `100` moving riders (`capacity: 2`), `10` restaurants, `300` customers, ~`2.5 orders/sec`.
+- **Production 300-Order / 100-Rider Benchmark ([evidence/production-benchmark-300.json](evidence/production-benchmark-300.json)):**
+  - `100` synthetic moving riders (`capacity: 2`), `10` restaurants, `300` customers, ~`2.5 orders/sec`.
   - **120s cutoff:** `299` created, `298` paid, `296` `READY`, `290` assigned, `285` delivered (`15` remaining).
-  - **With ~6s drain (`125.7s` total):** **`300/300` delivered**, `0` double assignments, `0` capacity violations, `0` non-terminal orders/pending offers.
+  - **With ~6s drain (`125.7s` total):** **`300/300` delivered**, `0` duplicate assignments detected, `0` capacity violations observed post-drain, `0` non-terminal orders/pending offers.
   - **`READY` -> First Offer:** `p50: 48 ms`, `p95: 446 ms`, `p99: 880 ms`, `max: 1,652 ms`.
-  - **`READY` -> Accepted:** `p50: 2,038 ms`, `p95: 3,586 ms`, `p99: 4,312 ms`, `max: 6,345 ms`.
-- **Production M7 Gemini Support ([phase10d_5_evidence-2026-12-25T15-35-15-675Z.json](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/tmp/phase10d_5_evidence-2026-12-25T15-35-15-675Z.json)):** `4/4` `source: "llm"` (`9,573 ms`, `5,713 ms`, `1,329 ms`, `6,503 ms`).
-- **Production M5 SSE Stability ([phase10d_4_evidence-2026-12-25T14-16-10-121Z.json](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/tmp/phase10d_4_evidence-2026-12-25T14-16-10-121Z.json)):** `605,809 ms`, `212` events, `40` heartbeats, `0` premature disconnects.
-- **Production Rate Limiting ([phase12a_rate_limit_evidence-2026-12-25T16-28-34-403Z.json](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/tmp/phase12a_rate_limit_evidence-2026-12-25T16-28-34-403Z.json)):** `POST /api/support/ask` atomic Redis Lua (`20` req / `60s` per user): `#1 -> 200`, controlled `1 -> 19` fixture advance, `#20 -> 200`, `#21 -> 429 RATE_LIMIT_EXCEEDED` with `0` Gemini invocations (`support_logs_created_count: 2`).
-- **Local Automated Suite (`npm test`):** `39/39` files, **`384/384` tests PASSED**; targeted verifier/client tests: **`12/12` PASSED**.
-- **Local G2 Simulator (`npm run simulate -- --scenario A`):** **`200/200` delivered**, `100` riders, `0` double assignments or capacity violations.
+  - **`READY` -> Accepted:** `p50: 2,038 ms`, `p95: 3,586 ms`, `p99: 4,312 ms`, `max: 6,345 ms` (includes simulated rider polling/reaction time).
+- **Production M7 Gemini Support ([evidence/production-m1-to-m7-summary.json](evidence/production-m1-to-m7-summary.json)):** `4/4` `source: "llm"` (`9,573 ms`, `5,713 ms`, `1,329 ms`, `6,503 ms`).
+- **Production M5 SSE Stability ([evidence/production-m1-to-m7-summary.json](evidence/production-m1-to-m7-summary.json)):** `605,809 ms`, `212` events, `40` heartbeats, `0` premature disconnects.
+- **Production Rate Limiting ([evidence/production-m1-to-m7-summary.json](evidence/production-m1-to-m7-summary.json)):** `POST /api/support/ask` atomic Redis Lua (`20` req / `60s` per user): `#1 -> 200`, controlled `1 -> 19` fixture advance, `#20 -> 200`, `#21 -> 429 RATE_LIMIT_EXCEEDED` with `0` Gemini invocations (`support_logs_created_count: 2`).
+- **Local Automated Suite (`npm test`, commit `98801e7`):** `39/39` files, **`385/385` tests PASSED**; `test:db` **`7/7` PASSED**; `test:race` **`10/10` PASSED**.
+- **Local G2 Simulator (`npm run simulate -- --scenario A`):** **`200/200` delivered**, `100` synthetic moving riders, `0` double assignments or capacity violations ([evidence/local-g2-simulator-200.json](evidence/local-g2-simulator-200.json)).
 
-See [docs/performance-evidence.md](file:///C:/Users/Parth%20Singh/Desktop/Tomato-live/docs/performance-evidence.md) for full metrics and disclosed benchmark deviations.
+See [docs/performance-evidence.md](docs/performance-evidence.md) for full metrics and disclosed benchmark limitations.
 
 ---
 
@@ -228,9 +255,14 @@ See [docs/performance-evidence.md](file:///C:/Users/Parth%20Singh/Desktop/Tomato
 
 ## Known Limitations & Trade-Offs
 
-- **Single-Turn Gemini + No Hidden Retries:** `retryOptions: { attempts: 1 }` avoids 20s+ backoff stalls; transient `429`/`5xx` provider errors immediately serve deterministic grounded fallback (`source: "fallback"`).
-- **Single-Region Deployment:** Production Railway deployment runs 1 API replica + 1 worker replica; throughput is validated up to 300 orders / 2 minutes, not 50,000 daily production orders.
-- **Polling-Free Worker Wakeup + 1s Reconciler:** Redis downtime delays BullMQ dispatch until the 1-second PostgreSQL reconciler recovers overdue `READY` orders.
+- **No Automatic Reassignment After Acceptance:** Once a rider accepts an offer (`ACCEPTED`), there is no automatic unassignment if that rider subsequently goes offline; `support-delay.service.ts` classifies stale GPS as `RIDER_GPS_STALE`.
+- **Auth DB Check on GPS Pings:** `authenticate` verifies the user on each `POST /api/riders/:id/location` call (adding a lightweight PostgreSQL read per ping).
+- **GPS Arrival-Order Handling:** Redis Lua compares `TIME` server-side for `last_seen_ms`; out-of-order HTTP requests arriving out of sequence overwrite coordinates with the latest server-received ping, while SSE applies monotonic timestamp guards.
+- **Individual Order ETA:** ETA is computed per order using Haversine (`ETA_ROAD_FACTOR = 1.3`) + EWMA speed rather than multi-stop route optimization.
+- **Capacity Two vs. Route Batching:** Riders support `capacity: 2` concurrent orders, but genuine route-aware order batching and surge-aware assignment are not implemented.
+- **Mock Payments & Synthetic Sandbox:** Production testing used synthetic evaluation actors (`POST /api/eval/actors`), synthetic moving rider coordinates, and mock webhooks (`whsec_aiopen_r2_test`), not real payment gateways or real customers.
+- **External Gemini Dependency & Fallback:** `retryOptions: { attempts: 1 }` prevents multi-turn backoff stalls; transient `429`/`5xx`/timeouts immediately serve deterministic grounded fallback (`source: "fallback"`).
+- **Scale Claim Boundary:** Throughput is validated up to the controlled 300-order / 2-minute production benchmark (`1` API + `1` worker replica), not sustained `50,000 orders/day` production traffic.
 
 ---
 

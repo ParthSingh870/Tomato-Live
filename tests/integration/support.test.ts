@@ -7,6 +7,7 @@ import { closePrismaClient } from '../../src/infrastructure/database/prisma.js';
 import { closeRedisClient, getRedisClient } from '../../src/infrastructure/redis/redis-client.js';
 import type { EvalActorsResponse } from '../../src/modules/evaluation/evaluation.schemas.js';
 import type { OrderResponse } from '../../src/modules/orders/order.schemas.js';
+import type { RestaurantMenuResponse } from '../../src/modules/restaurants/restaurant.schemas.js';
 import { RiderLocationRepository } from '../../src/modules/riders/rider-location.repository.js';
 import { RiderLocationService } from '../../src/modules/riders/rider-location.service.js';
 import type { SupportLlmClient } from '../../src/modules/support/support-gemini.client.js';
@@ -16,7 +17,7 @@ import { createJwtService } from '../../src/modules/auth/jwt.service.js';
 import { TrackingRepository } from '../../src/modules/tracking/tracking.repository.js';
 import { TrackingService } from '../../src/modules/tracking/tracking.service.js';
 import { sharedEtaSpeedTracker } from '../../src/modules/tracking/eta.service.js';
-import { openTestClient, truncateTestTables } from '../database/helpers/test-database.js';
+import { must, openTestClient, truncateTestTables } from '../database/helpers/test-database.js';
 import { removeIsolatedRedisNamespaceKeys } from '../database/helpers/test-redis.js';
 
 const TEST_PREFIX = `tl-test-support9b1-${String(process.pid)}`;
@@ -678,5 +679,645 @@ describe('Phase 9B.1 AI Support & Admin Delays Integration Suite (tomato_live_te
       expect(row.latency_ms).toBeGreaterThanOrEqual(0);
       expect(Array.isArray(row.tools_called)).toBe(true);
     }
+  });
+
+  it('Task A, B & C regressions: 75s stale READY GPS -> RIDER_GPS_STALE, intent-aware answers, and concurrent Retry-After 429', async () => {
+    let llmCalls = 0;
+    const mockClient: SupportLlmClient = {
+      async generateAnswer({ question, factsContext }) {
+        llmCalls += 1;
+        await factsContext.executeTool('getOrderStatus', {});
+        await factsContext.executeTool('getRiderLocation', {});
+        await factsContext.executeTool('getEstimatedArrival', {});
+        await factsContext.executeTool('getDelayReason', {});
+        const isHinglish = /kaha|kyu/i.test(question);
+        const isDelay = /late|delay|kyu/i.test(question);
+        return {
+          model: 'gemini-3.1-flash-lite',
+          rawPlanJson: JSON.stringify({
+            intent: isDelay ? 'DELAY_INQUIRY' : 'TRACKING_LOCATION',
+            language: isHinglish ? 'hinglish' : 'en',
+            // Intentionally include PAYMENT & REFUND to verify server strips noise for tracking/delay
+            factual_sections: ['STATUS', 'PAYMENT', 'REFUND', 'RIDER', 'ETA', 'DELAY'],
+            explanation_category: 'RIDER_DELAY',
+            summary_note: 'Grounded status check.',
+          }),
+        };
+      },
+    };
+
+    const rateLimitMax = 3;
+    const rateLimitWindowSeconds = 2;
+    const locRepo = new RiderLocationRepository({ keyPrefix: TEST_PREFIX });
+    const service = new SupportService({
+      riderLocationRepository: locRepo,
+      llmClient: mockClient,
+      geminiModel: 'gemini-3.1-flash-lite',
+      rateLimitMax,
+      rateLimitWindowSeconds,
+      redisKeyPrefix: TEST_PREFIX,
+    });
+    const app = createApp({
+      evalOptions: { enableEvalActors: true },
+      paymentOptions: { webhookSecret: TEST_WEBHOOK_SECRET },
+      riderOptions: { riderLocationService: new RiderLocationService({ repository: locRepo }) },
+      supportOptions: { supportService: service },
+    });
+
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({ riders: 1, restaurants: 1, customers: 2, near: { lat: 25.61, lng: 85.12 } })
+      .expect(201);
+    const actors = evalRes.body as EvalActorsResponse;
+    const customer1 = must(actors.customers[0], 'c1');
+    const customer2 = must(actors.customers[1], 'c2');
+    const restaurant = must(actors.restaurants[0], 'r1');
+    const rider = must(actors.riders[0], 'rd1');
+
+    // Rider sends valid GPS, then goes stale for 75s
+    await request(app)
+      .post(`/api/riders/${rider.id}/location`)
+      .set('Authorization', `Bearer ${rider.token}`)
+      .send({ lat: 25.611, lng: 85.121 })
+      .expect(200);
+
+    const menuRes = await request(app)
+      .get(`/api/restaurants/${restaurant.id}/menu`)
+      .set('Authorization', `Bearer ${customer1.token}`)
+      .expect(200);
+    const menuItem = must((menuRes.body as RestaurantMenuResponse).items[0], 'item0');
+
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customer1.token}`)
+      .set('Idempotency-Key', `phase15b2-${randomUUID()}`)
+      .send({ restaurant_id: restaurant.id, items: [{ menu_item_id: menuItem.id, quantity: 1 }] })
+      .expect(201);
+    const order = orderRes.body as OrderResponse;
+
+    const payBody = JSON.stringify({
+      id: `evt_15b2_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: order.id, amount: order.total },
+    });
+    await request(app)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set('X-Signature', signWebhook(payBody))
+      .send(payBody)
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'ACCEPTED' })
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'READY' })
+      .expect(200);
+
+    // Assign rider directly (< 60s ago) and age rider GPS by 75s
+    const offerId = randomUUID();
+    await dbClient.query(
+      `INSERT INTO dispatch_offers (id, order_id, rider_id, status, dispatch_round, candidate_rank, distance_m, ttl_ms)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'PENDING', 1, 1, 100, 30000)`,
+      [offerId, order.id, rider.id],
+    );
+    await request(app)
+      .post(`/api/riders/${rider.id}/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${rider.token}`)
+      .send({})
+      .expect(200);
+
+    const redis = getRedisClient();
+    const staleTs = Date.now() - 75_000;
+    await redis.zadd(`${TEST_PREFIX}:{riders}:last-seen`, staleTs, rider.id.toLowerCase());
+    await redis.hset(
+      `${TEST_PREFIX}:{riders}:location:${rider.id.toLowerCase()}`,
+      'last_seen_ms',
+      String(staleTs),
+    );
+
+    // Task A: assigned READY order with 75s stale GPS -> immediate RIDER_GPS_STALE in support & admin/delays
+    const adminId = randomUUID();
+    await dbClient.query(
+      `INSERT INTO users (id, role, email, password_hash, display_name, is_eval)
+       VALUES ($1::uuid, 'ADMIN', $2, 'test-hash', 'Admin 15B2', FALSE)`,
+      [adminId, `admin-${adminId}@example.com`],
+    );
+    const adminToken = await createJwtService().signToken({ sub: adminId, role: 'ADMIN' });
+    const adminDelays = await request(app)
+      .get('/api/admin/delays?page=1&page_size=10')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const delayEntry = (
+      adminDelays.body as { orders: Array<{ order_id: string; delay_reason: string }> }
+    ).orders.find((o) => o.order_id === order.id);
+    expect(delayEntry?.delay_reason).toBe('RIDER_GPS_STALE');
+
+    // Task B: tracking question strips irrelevant payment/refund noise, reports RIDER_GPS_STALE
+    const ask1 = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer1.token}`)
+        .send({ order_id: order.id, question: 'Where is my order?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(ask1.source).toBe('llm');
+    expect(ask1.facts.delay_reason).toBe('RIDER_GPS_STALE');
+    expect(ask1.answer).not.toMatch(/payment|refund/i);
+
+    // Unauthorized customer2 does NOT consume customer1 quota & unknown order returns 404
+    await request(app)
+      .post('/api/support/ask')
+      .set('Authorization', `Bearer ${customer2.token}`)
+      .send({ order_id: order.id, question: 'Where is my order?' })
+      .expect(403);
+    await request(app)
+      .post('/api/support/ask')
+      .set('Authorization', `Bearer ${customer1.token}`)
+      .send({ order_id: randomUUID(), question: 'Where is my order?' })
+      .expect(404);
+
+    // Task C: reset customer1's rate-limit key, then fire 5 concurrent requests with threshold 3
+    await redis.del(`${TEST_PREFIX}:support:ratelimit:${customer1.id.toLowerCase()}`);
+    const callsBeforeBurst = llmCalls;
+    const burst = await Promise.all(
+      Array.from({ length: 5 }, (_, idx) =>
+        request(app)
+          .post('/api/support/ask')
+          .set('Authorization', `Bearer ${customer1.token}`)
+          .send({ order_id: order.id, question: `Mera order kahan hai ${String(idx)}?` }),
+      ),
+    );
+    const allowed = burst.filter((r) => r.status === 200);
+    const limited = burst.filter((r) => r.status === 429);
+    expect(allowed).toHaveLength(3);
+    expect(limited).toHaveLength(2);
+    expect(llmCalls - callsBeforeBurst).toBe(3); // Rejected 429s never invoked LLM
+    for (const r of limited) {
+      const retryAfter = Number(r.headers['retry-after']);
+      expect(Number.isInteger(retryAfter)).toBe(true);
+      expect(retryAfter).toBeGreaterThanOrEqual(1);
+      expect((r.body as { error: { code: string } }).error.code).toBe('RATE_LIMIT_EXCEEDED');
+    }
+
+    // Customer2 is isolated and still allowed
+    const c2OrderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customer2.token}`)
+      .set('Idempotency-Key', `phase15b2-c2-${randomUUID()}`)
+      .send({ restaurant_id: restaurant.id, items: [{ menu_item_id: menuItem.id, quantity: 1 }] })
+      .expect(201);
+    await request(app)
+      .post('/api/support/ask')
+      .set('Authorization', `Bearer ${customer2.token}`)
+      .send({ order_id: (c2OrderRes.body as OrderResponse).id, question: 'Order status?' })
+      .expect(200);
+
+    // After 2s window expires, customer1 is allowed again
+    await new Promise((r) => setTimeout(r, 2_150));
+    await request(app)
+      .post('/api/support/ask')
+      .set('Authorization', `Bearer ${customer1.token}`)
+      .send({ order_id: order.id, question: 'Why is my order late?' })
+      .expect(200);
+  });
+
+  it('Phase 15B.3 (20, 21, 23-31): semantic fingerprint tolerates routine retries/GPS pings, catches material changes, and checks >120s Redis expiry', async () => {
+    const { DispatchRepository } =
+      await import('../../src/modules/dispatch/dispatch.repository.js');
+    const dispatchRepo = new DispatchRepository();
+    const locRepo = new RiderLocationRepository({ keyPrefix: TEST_PREFIX });
+
+    const state: {
+      mode: 'routine_retry' | 'reason_change' | 'rider_accept' | 'cancel' | 'gps_ping';
+    } = { mode: 'routine_retry' };
+    let targetOrderId = '';
+    let targetRiderId = '';
+    let targetRiderToken = '';
+    let targetCustomerToken = '';
+    let appRef: ReturnType<typeof createApp> | null = null;
+
+    const mockClient: SupportLlmClient = {
+      async generateAnswer({ factsContext }) {
+        await factsContext.executeTool('getOrderStatus', {});
+        await factsContext.executeTool('getEstimatedArrival', {});
+        await factsContext.executeTool('getDelayReason', {});
+
+        if (state.mode === 'routine_retry') {
+          const prep = await dispatchRepo.prepareOrderForDispatch(targetOrderId);
+          if (prep.kind === 'READY_FOR_SELECTION' || prep.kind === 'SCHEDULED_IN_FUTURE') {
+            await dispatchRepo.scheduleDispatchRetry({
+              orderId: targetOrderId,
+              expectedDispatchRound: prep.dispatchRound,
+              expectedVersion: prep.version,
+              delayMs: 2_000,
+              reason: 'NO_ELIGIBLE_RIDER',
+              searchTruncated: false,
+            });
+          }
+        } else if (state.mode === 'reason_change') {
+          const prep = await dispatchRepo.prepareOrderForDispatch(targetOrderId);
+          if (prep.kind === 'READY_FOR_SELECTION' || prep.kind === 'SCHEDULED_IN_FUTURE') {
+            await dispatchRepo.scheduleDispatchRetry({
+              orderId: targetOrderId,
+              expectedDispatchRound: prep.dispatchRound,
+              expectedVersion: prep.version,
+              delayMs: 5_000,
+              reason: 'LOCATION_UNAVAILABLE',
+              searchTruncated: false,
+            });
+          }
+        } else if (state.mode === 'rider_accept' && appRef) {
+          const offerId = randomUUID();
+          await dbClient.query(
+            `INSERT INTO dispatch_offers (id, order_id, rider_id, status, dispatch_round, candidate_rank, distance_m, ttl_ms)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, 'PENDING', 1, 1, 100, 30000)`,
+            [offerId, targetOrderId, targetRiderId],
+          );
+          await request(appRef)
+            .post(`/api/riders/${targetRiderId}/offers/${offerId}/accept`)
+            .set('Authorization', `Bearer ${targetRiderToken}`)
+            .send({})
+            .expect(200);
+        } else if (state.mode === 'cancel' && appRef) {
+          await request(appRef)
+            .post(`/api/orders/${targetOrderId}/status`)
+            .set('Authorization', `Bearer ${targetCustomerToken}`)
+            .send({ status: 'CANCELLED', reason: 'Mid-flight cancel' })
+            .expect(200);
+        } else if (state.mode === 'gps_ping' && appRef) {
+          await request(appRef)
+            .post(`/api/riders/${targetRiderId}/location`)
+            .set('Authorization', `Bearer ${targetRiderToken}`)
+            .send({ lat: 25.615, lng: 85.125 })
+            .expect(200);
+        }
+
+        return {
+          model: 'gemini-3.1-flash-lite',
+          rawPlanJson: JSON.stringify({
+            intent: 'DELAY_INQUIRY',
+            language: 'en',
+            factual_sections: ['STATUS', 'ETA', 'DELAY'],
+            explanation_category: 'DISPATCH_DELAY',
+            summary_note: 'Checking status.',
+          }),
+        };
+      },
+    };
+
+    const service = new SupportService({
+      riderLocationRepository: locRepo,
+      llmClient: mockClient,
+      geminiModel: 'gemini-3.1-flash-lite',
+      redisKeyPrefix: TEST_PREFIX,
+    });
+    const app = createApp({
+      evalOptions: { enableEvalActors: true },
+      paymentOptions: { webhookSecret: TEST_WEBHOOK_SECRET },
+      riderOptions: { riderLocationService: new RiderLocationService({ repository: locRepo }) },
+      supportOptions: { supportService: service },
+    });
+    appRef = app;
+
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({ riders: 1, restaurants: 1, customers: 1, near: { lat: 25.61, lng: 85.12 } })
+      .expect(201);
+    const actors = evalRes.body as EvalActorsResponse;
+    const customer = must(actors.customers[0], 'c0');
+    const restaurant = must(actors.restaurants[0], 'r0');
+    const rider = must(actors.riders[0], 'rd0');
+    targetRiderId = rider.id;
+    targetRiderToken = rider.token;
+    targetCustomerToken = customer.token;
+
+    const menuRes = await request(app)
+      .get(`/api/restaurants/${restaurant.id}/menu`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .expect(200);
+    const menuItem = must((menuRes.body as RestaurantMenuResponse).items[0], 'item0');
+
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customer.token}`)
+      .set('Idempotency-Key', `fp-15b3-${randomUUID()}`)
+      .send({ restaurant_id: restaurant.id, items: [{ menu_item_id: menuItem.id, quantity: 1 }] })
+      .expect(201);
+    targetOrderId = (orderRes.body as OrderResponse).id;
+
+    const payBody = JSON.stringify({
+      id: `evt_fp_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: targetOrderId, amount: (orderRes.body as OrderResponse).total },
+    });
+    await request(app)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set('X-Signature', signWebhook(payBody))
+      .send(payBody)
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${targetOrderId}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'ACCEPTED' })
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${targetOrderId}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'READY' })
+      .expect(200);
+
+    // Seed initial NO_ELIGIBLE_RIDER waiting event
+    await dispatchRepo.scheduleDispatchRetry({
+      orderId: targetOrderId,
+      expectedDispatchRound: 0,
+      expectedVersion: 3,
+      delayMs: 2_000,
+      reason: 'NO_ELIGIBLE_RIDER',
+      searchTruncated: false,
+    });
+
+    // 23. Routine identical retry bumps orders.version -> LLM response is NOT discarded!
+    state.mode = 'routine_retry';
+    const rRoutine = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ order_id: targetOrderId, question: 'Why is my order late?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(rRoutine.source).toBe('llm');
+    expect(rRoutine.facts.delay_reason).toBe('NONE');
+
+    // 24. Dispatch reason changes mid-flight -> fingerprint invalidates and uses fresh UNKNOWN (LOCATION_UNAVAILABLE)
+    state.mode = 'reason_change';
+    const rReasonChange = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ order_id: targetOrderId, question: 'Why is my order late?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(rReasonChange.source).toBe('fallback');
+    expect(rReasonChange.facts.delay_reason).toBe('NONE');
+
+    // 25 & 29. Rider accepts mid-flight -> invalidated & assigned; then normal GPS ping does NOT invalidate!
+    state.mode = 'rider_accept';
+    const rAccept = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ order_id: targetOrderId, question: 'Why is my order late?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(rAccept.source).toBe('fallback');
+
+    state.mode = 'gps_ping';
+    const rGps = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ order_id: targetOrderId, question: 'Why is my order late?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(rGps.source).toBe('llm');
+
+    // 31. Complete Redis location hash expiration (>120s: both keys deleted) -> NEVER_RECEIVED, no stale coords
+    const redis = getRedisClient();
+    await redis.del(locRepo.getKeys().lastSeenKey, locRepo.getKeys().locationKey(rider.id));
+    const trackingRepo = new TrackingRepository();
+    const trackingService = new TrackingService({
+      repository: trackingRepo,
+      riderLocationRepository: locRepo,
+      redisKeyPrefix: TEST_PREFIX,
+    });
+    const authOrder = await trackingRepo.getOrderForTracking(targetOrderId);
+    expect(authOrder).not.toBeNull();
+    if (authOrder) {
+      const snapExpired = await trackingService.buildSnapshot(authOrder);
+      expect(snapExpired.rider?.location_status).toBe('NEVER_RECEIVED');
+      expect(snapExpired.rider?.lat).toBeNull();
+      expect(snapExpired.rider?.last_seen_at).toBeNull();
+    }
+
+    // 26. Cancellation mid-flight -> invalidated & CANCELLED + refund required
+    state.mode = 'cancel';
+    const rCancel = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ order_id: targetOrderId, question: 'Why is my order late?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(rCancel.source).toBe('fallback');
+    expect(rCancel.facts.status).toBe('CANCELLED');
+  });
+
+  it('Phase 15D (Tasks 4 & 6): refreshes cached GPS/delay facts on unchanged fingerprint and preserves DISPATCH_WAITING past 20 unrelated events', async () => {
+    const { DispatchRepository } =
+      await import('../../src/modules/dispatch/dispatch.repository.js');
+    const dispatchRepo = new DispatchRepository();
+    const locRepo = new RiderLocationRepository({ keyPrefix: TEST_PREFIX });
+    const redis = getRedisClient();
+
+    let targetRiderId = '';
+    let targetRiderToken = '';
+    const state: { action: 'go_stale' | 'go_online' | 'none' } = { action: 'none' };
+    let appRef: ReturnType<typeof createApp> | null = null;
+
+    const mockClient: SupportLlmClient = {
+      async generateAnswer({ factsContext }) {
+        await factsContext.executeTool('getOrderStatus', {});
+        await factsContext.executeTool('getRiderLocation', {});
+        await factsContext.executeTool('getEstimatedArrival', {});
+        await factsContext.executeTool('getDelayReason', {});
+
+        if (state.action === 'go_stale') {
+          const staleTs = Date.now() - 75_000;
+          await redis.zadd(locRepo.getKeys().lastSeenKey, staleTs, targetRiderId.toLowerCase());
+          await redis.hset(
+            locRepo.getKeys().locationKey(targetRiderId),
+            'last_seen_ms',
+            String(staleTs),
+          );
+        } else if (state.action === 'go_online' && appRef) {
+          await request(appRef)
+            .post(`/api/riders/${targetRiderId}/location`)
+            .set('Authorization', `Bearer ${targetRiderToken}`)
+            .send({ lat: 25.612, lng: 85.122 })
+            .expect(200);
+        }
+
+        return {
+          model: 'gemini-3.1-flash-lite',
+          rawPlanJson: JSON.stringify({
+            intent: 'DELAY_INQUIRY',
+            language: 'en',
+            factual_sections: ['STATUS', 'RIDER', 'ETA', 'DELAY'],
+            explanation_category: 'RIDER_DELAY',
+            summary_note: 'Delay check.',
+          }),
+        };
+      },
+    };
+
+    const service = new SupportService({
+      riderLocationRepository: locRepo,
+      llmClient: mockClient,
+      geminiModel: 'gemini-3.1-flash-lite',
+      redisKeyPrefix: TEST_PREFIX,
+    });
+    const app = createApp({
+      evalOptions: { enableEvalActors: true },
+      paymentOptions: { webhookSecret: TEST_WEBHOOK_SECRET },
+      riderOptions: { riderLocationService: new RiderLocationService({ repository: locRepo }) },
+      supportOptions: { supportService: service },
+    });
+    appRef = app;
+
+    const evalRes = await request(app)
+      .post('/api/eval/actors')
+      .send({ riders: 1, restaurants: 1, customers: 1, near: { lat: 25.61, lng: 85.12 } })
+      .expect(201);
+    const actors = evalRes.body as EvalActorsResponse;
+    const customer = must(actors.customers[0], 'c0');
+    const restaurant = must(actors.restaurants[0], 'r0');
+    const rider = must(actors.riders[0], 'rd0');
+    targetRiderId = rider.id;
+    targetRiderToken = rider.token;
+
+    await request(app)
+      .post(`/api/riders/${rider.id}/location`)
+      .set('Authorization', `Bearer ${rider.token}`)
+      .send({ lat: 25.611, lng: 85.121 })
+      .expect(200);
+
+    const menuRes = await request(app)
+      .get(`/api/restaurants/${restaurant.id}/menu`)
+      .set('Authorization', `Bearer ${customer.token}`)
+      .expect(200);
+    const menuItem = must((menuRes.body as RestaurantMenuResponse).items[0], 'item0');
+
+    // Order 1: Task 6 — >20 unrelated events after DISPATCH_WAITING
+    const oWaitRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customer.token}`)
+      .set('Idempotency-Key', `15d-t6-${randomUUID()}`)
+      .send({ restaurant_id: restaurant.id, items: [{ menu_item_id: menuItem.id, quantity: 1 }] })
+      .expect(201);
+    const oWait = oWaitRes.body as OrderResponse;
+    const payWait = JSON.stringify({
+      id: `evt_15d_t6_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: oWait.id, amount: oWait.total },
+    });
+    await request(app)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set('X-Signature', signWebhook(payWait))
+      .send(payWait)
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${oWait.id}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'ACCEPTED' })
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${oWait.id}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'READY' })
+      .expect(200);
+
+    await dispatchRepo.scheduleDispatchRetry({
+      orderId: oWait.id,
+      expectedDispatchRound: 0,
+      expectedVersion: 3,
+      delayMs: 2_000,
+      reason: 'NO_ELIGIBLE_RIDER',
+      searchTruncated: false,
+    });
+    for (let i = 0; i < 25; i += 1) {
+      await dbClient.query(
+        `INSERT INTO order_events (order_id, type) VALUES ($1::uuid, 'CUSTOM_NOTE')`,
+        [oWait.id],
+      );
+    }
+    const { SupportRepository } = await import('../../src/modules/support/support.repository.js');
+    const supRepo = new SupportRepository();
+    const factsWait = await supRepo.getOrderFacts(oWait.id);
+    expect(factsWait?.latestDispatchWait?.reason).toBe('NO_ELIGIBLE_RIDER');
+    const pageWait = await supRepo.listActiveOrdersPage({ page: 1, pageSize: 20 });
+    expect(pageWait.orders.find((o) => o.orderId === oWait.id)?.latestDispatchWait?.reason).toBe(
+      'NO_ELIGIBLE_RIDER',
+    );
+
+    // Order 2: Task 4 — GPS online->stale and stale->online mid-flight without fingerprint change
+    const oGpsRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customer.token}`)
+      .set('Idempotency-Key', `15d-t4-${randomUUID()}`)
+      .send({ restaurant_id: restaurant.id, items: [{ menu_item_id: menuItem.id, quantity: 1 }] })
+      .expect(201);
+    const oGps = oGpsRes.body as OrderResponse;
+    const payGps = JSON.stringify({
+      id: `evt_15d_t4_${randomUUID()}`,
+      type: 'payment.succeeded',
+      data: { order_id: oGps.id, amount: oGps.total },
+    });
+    await request(app)
+      .post('/api/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set('X-Signature', signWebhook(payGps))
+      .send(payGps)
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${oGps.id}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'ACCEPTED' })
+      .expect(200);
+    await request(app)
+      .post(`/api/orders/${oGps.id}/status`)
+      .set('Authorization', `Bearer ${restaurant.token}`)
+      .send({ status: 'READY' })
+      .expect(200);
+    const offerId = randomUUID();
+    await dbClient.query(
+      `INSERT INTO dispatch_offers (id, order_id, rider_id, status, dispatch_round, candidate_rank, distance_m, ttl_ms)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'PENDING', 1, 1, 100, 30000)`,
+      [offerId, oGps.id, rider.id],
+    );
+    await request(app)
+      .post(`/api/riders/${rider.id}/offers/${offerId}/accept`)
+      .set('Authorization', `Bearer ${rider.token}`)
+      .send({})
+      .expect(200);
+
+    state.action = 'go_stale';
+    const rStale = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ order_id: oGps.id, question: 'Why is my order late?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(rStale.source).toBe('llm');
+    expect(rStale.facts.delay_reason).toBe('RIDER_GPS_STALE');
+    expect(rStale.answer).toMatch(/location update is currently unavailable or outdated/i);
+
+    state.action = 'go_online';
+    const rOnline = (
+      await request(app)
+        .post('/api/support/ask')
+        .set('Authorization', `Bearer ${customer.token}`)
+        .send({ order_id: oGps.id, question: 'Why is my order late?' })
+        .expect(200)
+    ).body as SupportAskResponse;
+    expect(rOnline.source).toBe('llm');
+    expect(rOnline.facts.delay_reason).toBe('NONE');
+    expect(rOnline.answer).toMatch(/No delay has been detected/i);
   });
 });

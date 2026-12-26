@@ -1,0 +1,35 @@
+{
+  "purpose": "Local G2 dispatch simulator (200 orders, 100 moving riders)",
+  "executed_at": "2026-12-24T11:11:12.000Z",
+  "environment": "local-docker-postgres16-redis74",
+  "reproduction_command": "npm run simulate -- --scenario A",
+  "workload": {
+    "orders_created": 200,
+    "riders": 100,
+    "restaurants": 10,
+    "customers": 50,
+    "worker_count": 1
+  },
+  "results": {
+    "orders_delivered": 200,
+    "double_assignments": 0,
+    "capacity_violations": 0,
+    "counter_mismatches": 0,
+    "first_offer_latency_ms": { "mean": 197.01, "p50": 184, "p95": 334, "p99": 407, "max": 415 },
+    "offer_acceptance_latency_ms": {
+      "mean": 2686.13,
+      "p50": 2849,
+      "p95": 3964,
+      "p99": 4167,
+      "max": 4713
+    },
+    "end_to_end_delivery_ms": {
+      "mean": 11247.8,
+      "p50": 11213,
+      "p95": 13711,
+      "p99": 14479,
+      "max": 15185
+    },
+    "all_evaluation_checks_passed": true
+  }
+}

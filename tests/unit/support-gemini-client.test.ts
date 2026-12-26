@@ -30,6 +30,7 @@ function makeOrderFacts(): SupportOrderFacts {
     cancelledAt: null,
     dispatchRound: 0,
     nextDispatchAt: null,
+    latestDispatchWait: null,
     assignedRiderId: null,
     acceptedOfferId: null,
     assignedAt: null,

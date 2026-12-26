@@ -53,6 +53,11 @@ export function createErrorHandler(options: ErrorHandlerOptions = {}) {
         },
       };
 
+      if (err.headers) {
+        for (const [headerName, headerValue] of Object.entries(err.headers)) {
+          res.setHeader(headerName, headerValue);
+        }
+      }
       res.status(err.statusCode).json(body);
       return;
     }

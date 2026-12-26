@@ -1,12 +1,17 @@
-import type {
-  OrderStatus,
-  PaymentStatus,
+import {
   Prisma,
-  PrismaClient,
-  RefundStatus,
+  type OrderStatus,
+  type PaymentStatus,
+  type PrismaClient,
+  type RefundStatus,
 } from '../../generated/prisma/client.js';
 import { getPrismaClient } from '../../infrastructure/database/prisma.js';
-import type { SupportLogCreateInput, SupportOrderFacts } from './support.types.js';
+import type {
+  DispatchWaitEvidence,
+  DispatchWaitReason,
+  SupportLogCreateInput,
+  SupportOrderFacts,
+} from './support.types.js';
 
 const ORDER_FACTS_SELECT = {
   id: true,
@@ -45,10 +50,15 @@ const ORDER_FACTS_SELECT = {
     orderBy: [{ offeredAt: 'desc' as const }, { id: 'desc' as const }],
   },
   events: {
+    where: {
+      type: { not: 'DISPATCH_WAITING' },
+    },
     select: {
+      id: true,
       type: true,
       fromStatus: true,
       toStatus: true,
+      data: true,
       createdAt: true,
     },
     orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
@@ -86,14 +96,55 @@ type SelectedOrderRow = {
     acceptedAt: Date | null;
   }>;
   events: Array<{
+    id: number;
     type: string;
     fromStatus: OrderStatus | null;
     toStatus: OrderStatus | null;
+    data: unknown;
     createdAt: Date;
   }>;
 };
 
-function mapOrderRowToFacts(order: SelectedOrderRow): SupportOrderFacts {
+const VALID_WAIT_REASONS = new Set<DispatchWaitReason>([
+  'NO_ELIGIBLE_RIDER',
+  'LOCATION_UNAVAILABLE',
+  'RIDER_CONTENTION',
+]);
+
+function parseDispatchWaitEvent(data: unknown, observedAt: Date): DispatchWaitEvidence | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return null;
+  }
+  const obj = data as Record<string, unknown>;
+  const reason = obj['reason'];
+  const searchTruncated = obj['search_truncated'];
+  if (
+    typeof reason !== 'string' ||
+    !VALID_WAIT_REASONS.has(reason as DispatchWaitReason) ||
+    typeof searchTruncated !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    reason: reason as DispatchWaitReason,
+    searchTruncated,
+    observedAt,
+  };
+}
+
+function extractDispatchWaitFromEvent(
+  ev: { type: string; data: unknown; createdAt: Date } | null | undefined,
+): DispatchWaitEvidence | null {
+  if (!ev || ev.type !== 'DISPATCH_WAITING') {
+    return null;
+  }
+  return parseDispatchWaitEvent(ev.data, ev.createdAt);
+}
+
+function mapOrderRowToFacts(
+  order: SelectedOrderRow,
+  latestDispatchEv?: { type: string; data: unknown; createdAt: Date } | null,
+): SupportOrderFacts {
   const isTerminal = order.status === 'DELIVERED' || order.status === 'CANCELLED';
   let pendingOffers = 0;
   let expiredOffers = 0;
@@ -129,7 +180,9 @@ function mapOrderRowToFacts(order: SelectedOrderRow): SupportOrderFacts {
     }
   }
 
-  // Events were fetched newest-first (desc); reverse to chronological order
+  const latestDispatchWait = extractDispatchWaitFromEvent(latestDispatchEv);
+
+  // Events were fetched newest-first (createdAt desc, id desc) excluding DISPATCH_WAITING; reverse to chronological order
   const timeline = [...order.events].reverse().map((e) => ({
     event_type: e.type,
     from_status: e.fromStatus,
@@ -158,6 +211,7 @@ function mapOrderRowToFacts(order: SelectedOrderRow): SupportOrderFacts {
     cancelledAt: order.cancelledAt,
     dispatchRound: order.dispatchRound,
     nextDispatchAt: order.nextDispatchAt,
+    latestDispatchWait,
     assignedRiderId: isTerminal ? null : acceptedRiderId,
     acceptedOfferId: isTerminal ? null : acceptedOfferId,
     assignedAt: isTerminal ? null : assignedAt,
@@ -178,13 +232,15 @@ export function buildSupportOrderFingerprint(order: SupportOrderFacts): string {
     order.status,
     order.paymentStatus,
     order.refundStatus,
-    String(order.version),
     order.assignedRiderId ?? 'none',
     order.acceptedOfferId ?? 'none',
     String(order.offerSummary.pendingOffers),
     String(order.offerSummary.expiredOffers),
     String(order.offerSummary.totalOffers),
     order.latestPendingOffer?.id ?? 'none',
+    order.latestDispatchWait
+      ? `${order.latestDispatchWait.reason}:${String(order.latestDispatchWait.searchTruncated)}`
+      : 'none',
   ].join('|');
 }
 
@@ -196,11 +252,21 @@ export class SupportRepository {
   }
 
   public async getOrderFacts(orderId: string): Promise<SupportOrderFacts | null> {
-    const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      select: ORDER_FACTS_SELECT,
-    });
-    return order ? mapOrderRowToFacts(order) : null;
+    const [order, latestDispatchEv] = await Promise.all([
+      this.prisma.order.findUnique({
+        where: { id: orderId },
+        select: ORDER_FACTS_SELECT,
+      }),
+      this.prisma.orderEvent.findFirst({
+        where: {
+          orderId,
+          type: { in: ['DISPATCH_WAITING', 'OFFER_CREATED', 'OFFER_EXPIRED'] },
+        },
+        orderBy: [{ id: 'desc' }],
+        select: { type: true, data: true, createdAt: true },
+      }),
+    ]);
+    return order ? mapOrderRowToFacts(order, latestDispatchEv) : null;
   }
 
   public async listActiveOrdersPage(input: {
@@ -220,8 +286,30 @@ export class SupportRepository {
 
     const hasMore = rows.length > input.pageSize;
     const pageRows = hasMore ? rows.slice(0, input.pageSize) : rows;
+    const orderIds = pageRows.map((r) => r.id);
+    const latestByOrder = new Map<string, { type: string; data: unknown; createdAt: Date }>();
+
+    if (orderIds.length > 0) {
+      const latestRows = await this.prisma.$queryRaw<
+        Array<{ order_id: string; type: string; data: unknown; created_at: Date }>
+      >(Prisma.sql`
+        SELECT DISTINCT ON (order_id) order_id, type, data, created_at
+        FROM order_events
+        WHERE order_id = ANY(${orderIds}::uuid[])
+          AND type IN ('DISPATCH_WAITING', 'OFFER_CREATED', 'OFFER_EXPIRED')
+        ORDER BY order_id, id DESC
+      `);
+      for (const lr of latestRows) {
+        latestByOrder.set(lr.order_id, {
+          type: lr.type,
+          data: lr.data,
+          createdAt: lr.created_at,
+        });
+      }
+    }
+
     return {
-      orders: pageRows.map((r) => mapOrderRowToFacts(r)),
+      orders: pageRows.map((r) => mapOrderRowToFacts(r, latestByOrder.get(r.id) ?? null)),
       hasMore,
     };
   }

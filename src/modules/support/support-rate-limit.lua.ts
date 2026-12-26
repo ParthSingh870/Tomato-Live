@@ -8,9 +8,11 @@ end
 local current = redis.call('INCR', KEYS[1])
 local ttl = redis.call('TTL', KEYS[1])
 if current == 1 or ttl < 0 then
-  redis.call('EXPIRE', KEYS[1], math.floor(windowSec))
+  local w = math.floor(windowSec)
+  redis.call('EXPIRE', KEYS[1], w)
+  ttl = w
 end
-return current
+return { current, ttl }
 `.trim();
 
 export const SUPPORT_RATE_LIMIT_LUA_SHA1 = createHash('sha1')

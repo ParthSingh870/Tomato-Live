@@ -9,6 +9,7 @@ export const DELAY_THRESHOLDS_MS = {
   RESTAURANT_ACCEPTANCE_MAX_MS: 5 * 60_000,
   PREP_BUFFER_MS: 5 * 60_000,
   READY_DISPATCH_GRACE_MS: 2 * 60_000,
+  STALLED_RETRY_GRACE_MS: 15_000,
   PENDING_OFFER_WAIT_MS: 3 * 60_000,
   RIDER_TO_RESTAURANT_MAX_MS: 10 * 60_000,
   IN_TRANSIT_POSSIBLE_ETA_MINUTES: 25,
@@ -110,37 +111,86 @@ export function classifyOrderDelay(input: {
       }
 
       // Case 2: No active pending offer and no accepted rider
-      if (order.offerSummary.expiredOffers > 0) {
-        return {
-          delayReason: 'OFFERS_TIMED_OUT',
-          confidence: 'CONFIRMED',
-          evidence: 'Previous rider offers expired without acceptance; reassignment is queued',
-        };
-      }
-
       if (readyAgeMs > DELAY_THRESHOLDS_MS.READY_DISPATCH_GRACE_MS) {
-        if (order.dispatchRound > 0) {
+        const retryFresh =
+          order.nextDispatchAt !== null &&
+          nowMs - order.nextDispatchAt.getTime() <= DELAY_THRESHOLDS_MS.STALLED_RETRY_GRACE_MS;
+
+        if (order.latestDispatchWait && retryFresh) {
+          switch (order.latestDispatchWait.reason) {
+            case 'NO_ELIGIBLE_RIDER':
+              if (!order.latestDispatchWait.searchTruncated) {
+                return {
+                  delayReason: 'NO_RIDER_AVAILABLE',
+                  confidence: 'CONFIRMED',
+                  evidence:
+                    'The latest completed dispatch search found no eligible nearby rider with available capacity',
+                };
+              }
+              return {
+                delayReason: 'UNKNOWN',
+                confidence: 'POSSIBLE',
+                evidence:
+                  'The latest nearby rider search was truncated before scanning all candidates; rider availability across the full radius is uncertain',
+              };
+            case 'LOCATION_UNAVAILABLE':
+              return {
+                delayReason: 'UNKNOWN',
+                confidence: 'UNAVAILABLE',
+                evidence:
+                  'Rider location service was unavailable during the latest dispatch search',
+              };
+            case 'RIDER_CONTENTION':
+              return {
+                delayReason: 'UNKNOWN',
+                confidence: 'POSSIBLE',
+                evidence:
+                  'Candidate riders became unavailable during offer reservation; dispatch retry is in progress',
+              };
+          }
+        }
+
+        if (order.offerSummary.expiredOffers > 0) {
           return {
-            delayReason: 'NO_RIDER_AVAILABLE',
-            confidence: 'POSSIBLE',
-            evidence:
-              'Order has been ready for over 2 minutes with dispatch retries scheduled and no active rider offer',
+            delayReason: 'OFFERS_TIMED_OUT',
+            confidence: 'CONFIRMED',
+            evidence: 'Previous rider offers expired without acceptance; reassignment is queued',
           };
         }
+
+        if (order.latestDispatchWait && !retryFresh) {
+          return {
+            delayReason: 'UNKNOWN',
+            confidence: 'UNAVAILABLE',
+            evidence:
+              'Order dispatch retry is overdue; worker availability or current rider availability is unknown',
+          };
+        }
+
         return {
           delayReason: 'UNKNOWN',
           confidence: 'UNAVAILABLE',
           evidence:
             order.nextDispatchAt !== null && order.nextDispatchAt.getTime() <= nowMs
               ? 'Order has been ready for over 2 minutes with an overdue initial dispatch schedule and no recorded offers'
-              : 'Order has been ready for over 2 minutes without any recorded dispatch offers; worker or rider availability is unknown',
+              : 'Order has been ready for over 2 minutes without valid dispatch evidence; worker or rider availability is unknown',
+        };
+      }
+
+      if (order.offerSummary.expiredOffers > 0) {
+        return {
+          delayReason: 'OFFERS_TIMED_OUT',
+          confidence: 'CONFIRMED',
+          evidence: 'Previous rider offers expired without acceptance; reassignment is in progress',
         };
       }
 
       return {
         delayReason: 'NONE',
         confidence: 'CONFIRMED',
-        evidence: 'Order is ready and awaiting initial dispatch',
+        evidence: order.latestDispatchWait
+          ? 'Order is ready and dispatch retries are in progress'
+          : 'Order is ready and awaiting initial dispatch',
       };
     }
 
@@ -168,14 +218,18 @@ export function classifyOrderDelay(input: {
         evidence: 'Assigned rider GPS signal is stale for over 60 seconds',
       };
     }
-    if (
-      riderLocation.locationStatus === 'NEVER_RECEIVED' &&
-      assignedAgeMs > DELAY_THRESHOLDS_MS.READY_DISPATCH_GRACE_MS
-    ) {
+    if (riderLocation.locationStatus === 'NEVER_RECEIVED') {
+      if (assignedAgeMs > 60_000) {
+        return {
+          delayReason: 'RIDER_GPS_STALE',
+          confidence: 'CONFIRMED',
+          evidence: 'Assigned rider has no fresh GPS signal within the 60-second online window',
+        };
+      }
       return {
-        delayReason: 'RIDER_GPS_STALE',
-        confidence: 'CONFIRMED',
-        evidence: 'Assigned rider has not reported a GPS location within 2 minutes of assignment',
+        delayReason: 'UNKNOWN',
+        confidence: 'UNAVAILABLE',
+        evidence: 'Assigned rider live GPS location is not currently available in Redis',
       };
     }
 

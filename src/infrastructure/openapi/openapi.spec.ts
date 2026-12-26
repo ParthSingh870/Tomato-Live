@@ -378,6 +378,8 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         post: {
           tags: ['Orders'],
           summary: 'Create an order idempotently (CUSTOMER only)',
+          description:
+            'Creates a PLACED order with server-authoritative pricing. Discover valid menu_item_id and name values via GET /api/restaurants/{id}/menu (evaluation restaurants seed "Veg Thali", "Paneer Roll", and "Masala Chai"). Use the returned order.total as data.amount in POST /api/payments/webhook.',
           security: [{ bearerAuth: [] }],
           parameters: [
             {
@@ -394,6 +396,28 @@ export function buildOpenApiDocument(): Record<string, unknown> {
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/CreateOrderRequest' },
+                examples: {
+                  byMenuItemId: {
+                    summary: 'Order by menu_item_id',
+                    value: {
+                      restaurant_id: '00000000-0000-4000-8000-000000000001',
+                      items: [
+                        { menu_item_id: '00000000-0000-4000-8000-000000000002', quantity: 2 },
+                      ],
+                      delivery_location: { lat: 25.612, lng: 85.123 },
+                    },
+                  },
+                  byMenuItemName: {
+                    summary: 'Order by evaluation menu item name',
+                    value: {
+                      restaurant_id: '00000000-0000-4000-8000-000000000001',
+                      items: [
+                        { name: 'Veg Thali', quantity: 1 },
+                        { name: 'Masala Chai', quantity: 2 },
+                      ],
+                    },
+                  },
+                },
               },
             },
           },
@@ -864,7 +888,14 @@ export function buildOpenApiDocument(): Record<string, unknown> {
               },
             },
             '429': {
-              description: 'Per-user support rate limit exceeded',
+              description:
+                'Per-user support rate limit exceeded (default 20 requests per 60 seconds, configurable via AI_SUPPORT_RATE_LIMIT_MAX and AI_SUPPORT_RATE_LIMIT_WINDOW_SECONDS)',
+              headers: {
+                'Retry-After': {
+                  description: 'Remaining rate-limit window in integer seconds (minimum 1)',
+                  schema: { type: 'integer', minimum: 1 },
+                },
+              },
               content: {
                 'application/json': {
                   schema: { $ref: '#/components/schemas/ErrorResponse' },

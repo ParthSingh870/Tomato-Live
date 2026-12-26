@@ -354,6 +354,8 @@ describe('Business Dispatch Concurrency & Stale Worker Races D9-D12, D20, D23-D2
         expectedDispatchRound: prep.dispatchRound,
         expectedVersion: prep.version,
         delayMs: 2_000,
+        reason: 'NO_ELIGIBLE_RIDER',
+        searchTruncated: false,
       });
       expect(retry1.kind).toBe('RETRY_SCHEDULED');
 
@@ -362,6 +364,8 @@ describe('Business Dispatch Concurrency & Stale Worker Races D9-D12, D20, D23-D2
         expectedDispatchRound: prep.dispatchRound,
         expectedVersion: prep.version,
         delayMs: 5_000,
+        reason: 'NO_ELIGIBLE_RIDER',
+        searchTruncated: false,
       });
       expect(staleRetry.kind).toBe('STALE_OR_CLAIMED');
 
