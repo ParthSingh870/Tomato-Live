@@ -46,7 +46,7 @@
     "test:support": "vitest run tests/unit/support-delay-and-grounding.test.ts tests/unit/support-gemini-client.test.ts tests/integration/support.test.ts",
     "verify:dispatch-infra": "tsx scripts/verify-dispatch-infrastructure.ts",
     "test:infra": "vitest run tests/integration/database.test.ts tests/integration/redis.test.ts tests/integration/readiness.test.ts",
-    "test:db": "vitest run tests/database/constraints.test.ts tests/database/recovery.test.ts",
+    "test:db": "vitest run tests/database/constraints.test.ts tests/database/recovery.test.ts tests/database/simulator-metrics.test.ts",
     "test:race": "vitest run tests/database/concurrency.test.ts",
     "test:coverage": "vitest run tests/unit tests/integration --coverage"
   },

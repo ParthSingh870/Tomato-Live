@@ -1,6 +1,10 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import type { HttpMetricsCollector } from './sim-metrics.js';
+import {
+  type HttpMetricsCollector,
+  readResponseJsonOnce,
+  sanitizeAppErrorCode,
+} from './sim-metrics.js';
 
 export interface SimActor {
   id: string;
@@ -73,16 +77,19 @@ export async function createEvaluationActors(
       rider_capacity: counts.capacity,
     }),
   });
-  metrics.recordResponse(res.status);
-  if (res.status !== 201) {
-    await res.text();
-    throw new Error(`POST /api/eval/actors failed with status ${String(res.status)}`);
-  }
-  const body = (await res.json()) as {
+  const { json: rawBody, rawText } = await readResponseJsonOnce(res);
+  const body = rawBody as {
     riders: Array<SimActor & { capacity: number }>;
     restaurants: SimActor[];
     customers: SimActor[];
-  };
+  } | null;
+  metrics.recordResponse(res.status, {
+    operation: 'eval_actors',
+    errorCode: res.status >= 400 ? sanitizeAppErrorCode(rawText, body ?? undefined) : undefined,
+  });
+  if (res.status !== 201 || !body) {
+    throw new Error(`POST /api/eval/actors failed with status ${String(res.status)}`);
+  }
   if (
     body.riders.length !== counts.riders ||
     body.restaurants.length !== counts.restaurants ||
@@ -104,12 +111,15 @@ export async function loadMenusForRestaurants(
     const res = await fetch(`${baseUrl}/api/restaurants/${r.id}/menu`, {
       headers: { Authorization: `Bearer ${customerToken}` },
     });
-    metrics.recordResponse(res.status);
-    if (res.status !== 200) {
-      await res.text();
+    const { json: rawBody, rawText } = await readResponseJsonOnce(res);
+    const body = rawBody as { items: MenuCacheItem[] } | null;
+    metrics.recordResponse(res.status, {
+      operation: 'load_menu',
+      errorCode: res.status >= 400 ? sanitizeAppErrorCode(rawText, body ?? undefined) : undefined,
+    });
+    if (res.status !== 200 || !body) {
       throw new Error(`GET /api/restaurants/${r.id}/menu failed (${String(res.status)})`);
     }
-    const body = (await res.json()) as { items: MenuCacheItem[] };
     if (body.items.length === 0) {
       throw new Error(`Restaurant ${r.id} has empty menu`);
     }
@@ -159,9 +169,18 @@ export async function submitFullOrderWorkflow(input: {
         items: [{ menu_item_id: item.id, quantity: 1 }],
       }),
     });
-    metrics.recordResponse(oRes.status);
-    if (oRes.status !== 201) {
-      await oRes.text();
+    const { json: rawOb, rawText: oRaw } = await readResponseJsonOnce(oRes);
+    const ob = rawOb as {
+      id?: string;
+      status?: string;
+      payment_status?: string;
+      total?: number;
+    } | null;
+    metrics.recordResponse(oRes.status, {
+      operation: 'create_order',
+      errorCode: oRes.status >= 400 ? sanitizeAppErrorCode(oRaw, ob ?? undefined) : undefined,
+    });
+    if (oRes.status !== 201 || !ob) {
       failures.push({
         step: 'create_order',
         index: orderIndex,
@@ -170,12 +189,6 @@ export async function submitFullOrderWorkflow(input: {
       });
       return null;
     }
-    const ob = (await oRes.json()) as {
-      id?: string;
-      status?: string;
-      payment_status?: string;
-      total?: number;
-    };
     if (
       !ob.id ||
       ob.status !== 'PLACED' ||
@@ -210,8 +223,13 @@ export async function submitFullOrderWorkflow(input: {
       },
       body: wBody,
     });
-    metrics.recordResponse(payRes.status);
-    const payJson = (await payRes.json().catch(() => null)) as { received?: boolean } | null;
+    const { json: rawPayJson, rawText: payRaw } = await readResponseJsonOnce(payRes);
+    const payJson = rawPayJson as { received?: boolean } | null;
+    metrics.recordResponse(payRes.status, {
+      operation: 'payment_webhook',
+      errorCode:
+        payRes.status >= 400 ? sanitizeAppErrorCode(payRaw, payJson ?? undefined) : undefined,
+    });
     if (payRes.status !== 200 || payJson?.received !== true) {
       failures.push({
         step: 'payment_webhook',
@@ -230,8 +248,13 @@ export async function submitFullOrderWorkflow(input: {
       },
       body: JSON.stringify({ status: 'ACCEPTED' }),
     });
-    metrics.recordResponse(accRes.status);
-    const accJson = (await accRes.json().catch(() => null)) as { status?: string } | null;
+    const { json: rawAccJson, rawText: accRaw } = await readResponseJsonOnce(accRes);
+    const accJson = rawAccJson as { status?: string } | null;
+    metrics.recordResponse(accRes.status, {
+      operation: 'accept_order',
+      errorCode:
+        accRes.status >= 400 ? sanitizeAppErrorCode(accRaw, accJson ?? undefined) : undefined,
+    });
     if (accRes.status !== 200 || accJson?.status !== 'ACCEPTED') {
       failures.push({
         step: 'accept_order',
@@ -250,8 +273,13 @@ export async function submitFullOrderWorkflow(input: {
       },
       body: JSON.stringify({ status: 'READY' }),
     });
-    metrics.recordResponse(readyRes.status);
-    const readyJson = (await readyRes.json().catch(() => null)) as { status?: string } | null;
+    const { json: rawReadyJson, rawText: readyRaw } = await readResponseJsonOnce(readyRes);
+    const readyJson = rawReadyJson as { status?: string } | null;
+    metrics.recordResponse(readyRes.status, {
+      operation: 'ready_order',
+      errorCode:
+        readyRes.status >= 400 ? sanitizeAppErrorCode(readyRaw, readyJson ?? undefined) : undefined,
+    });
     if (readyRes.status !== 200 || readyJson?.status !== 'READY') {
       failures.push({
         step: 'ready_order',
@@ -357,8 +385,13 @@ export class RiderAgentPool {
         body: JSON.stringify(coords),
         signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
       });
-      this.metrics.recordResponse(res.status, { isLocationPing: true });
-      await res.text();
+      const { json: pingJson, rawText: pingRaw } = await readResponseJsonOnce(res);
+      this.metrics.recordResponse(res.status, {
+        operation: 'rider_location',
+        isLocationPing: true,
+        errorCode:
+          res.status >= 400 ? sanitizeAppErrorCode(pingRaw, pingJson ?? undefined) : undefined,
+      });
     } catch (err) {
       this.metrics.recordNetworkFailure(true, isTimeoutError(err));
     }
@@ -415,8 +448,13 @@ export class RiderAgentPool {
         },
         body: JSON.stringify(next),
       });
-      this.metrics.recordResponse(res.status, { isLocationPing: true });
-      await res.text();
+      const { json: pingJson, rawText: pingRaw } = await readResponseJsonOnce(res);
+      this.metrics.recordResponse(res.status, {
+        operation: 'rider_location',
+        isLocationPing: true,
+        errorCode:
+          res.status >= 400 ? sanitizeAppErrorCode(pingRaw, pingJson ?? undefined) : undefined,
+      });
     } catch {
       this.metrics.recordNetworkFailure(true);
     }
@@ -437,8 +475,13 @@ export class RiderAgentPool {
             },
             body: JSON.stringify(cur),
           });
-          this.metrics.recordResponse(res.status, { isLocationPing: true });
-          await res.text();
+          const { json: pingJson, rawText: pingRaw } = await readResponseJsonOnce(res);
+          this.metrics.recordResponse(res.status, {
+            operation: 'rider_location',
+            isLocationPing: true,
+            errorCode:
+              res.status >= 400 ? sanitizeAppErrorCode(pingRaw, pingJson ?? undefined) : undefined,
+          });
         }),
       );
     }
@@ -479,9 +522,14 @@ export class RiderAgentPool {
             },
           );
           const latMs = performance.now() - t0;
-          const lateBody = (await lateRes.json().catch(() => null)) as {
+          const { json: rawLateBody, rawText: lateRaw } = await readResponseJsonOnce(lateRes);
+          const lateBody = rawLateBody as {
             error?: { code?: string };
           } | null;
+          const lateErrCode =
+            lateRes.status >= 400
+              ? sanitizeAppErrorCode(lateRaw, lateBody ?? undefined)
+              : undefined;
           if (lateRes.status === 409) {
             this.late409Count += 1;
             const hasOfferExpiredCode = lateBody?.error?.code === 'OFFER_EXPIRED';
@@ -489,14 +537,23 @@ export class RiderAgentPool {
               this.lateOfferExpiredCodeCount += 1;
             }
             this.metrics.recordResponse(409, {
+              operation: 'accept_offer_late',
+              errorCode: lateErrCode,
               isExpected4xx: hasOfferExpiredCode,
               lateRejectionLatencyMs: latMs,
             });
           } else if (lateRes.status === 200) {
             this.lateUnexpected200Count += 1;
-            this.metrics.recordResponse(200, { lateRejectionLatencyMs: latMs });
+            this.metrics.recordResponse(200, {
+              operation: 'accept_offer_late',
+              lateRejectionLatencyMs: latMs,
+            });
           } else {
-            this.metrics.recordResponse(lateRes.status, { lateRejectionLatencyMs: latMs });
+            this.metrics.recordResponse(lateRes.status, {
+              operation: 'accept_offer_late',
+              errorCode: lateErrCode,
+              lateRejectionLatencyMs: latMs,
+            });
           }
         } catch (err) {
           this.metrics.recordNetworkFailure(false, isTimeoutError(err));
@@ -524,15 +581,17 @@ export class RiderAgentPool {
         },
       );
       const acceptLatencyMs = performance.now() - t0;
+      const { json: accBody, rawText: accRaw } = await readResponseJsonOnce(accRes);
       this.metrics.recordResponse(accRes.status, {
+        operation: 'accept_offer',
+        errorCode:
+          accRes.status >= 400 ? sanitizeAppErrorCode(accRaw, accBody ?? undefined) : undefined,
         isExpected4xx: false,
         acceptLatencyMs,
       });
       if (accRes.status !== 200) {
-        await accRes.text();
         return;
       }
-      await accRes.text();
 
       if (this.deliveryHeld) {
         await this.waitIfDeliveryHeld();
@@ -552,8 +611,12 @@ export class RiderAgentPool {
         },
         body: JSON.stringify({ status: 'PICKED_UP' }),
       });
-      this.metrics.recordResponse(puRes.status);
-      await puRes.text();
+      const { json: puBody, rawText: puRaw } = await readResponseJsonOnce(puRes);
+      this.metrics.recordResponse(puRes.status, {
+        operation: 'pickup_order',
+        errorCode:
+          puRes.status >= 400 ? sanitizeAppErrorCode(puRaw, puBody ?? undefined) : undefined,
+      });
       if (puRes.status !== 200) return;
 
       await sleep(
@@ -569,8 +632,12 @@ export class RiderAgentPool {
         },
         body: JSON.stringify({ status: 'DELIVERED' }),
       });
-      this.metrics.recordResponse(delRes.status);
-      await delRes.text();
+      const { json: delBody, rawText: delRaw } = await readResponseJsonOnce(delRes);
+      this.metrics.recordResponse(delRes.status, {
+        operation: 'deliver_order',
+        errorCode:
+          delRes.status >= 400 ? sanitizeAppErrorCode(delRaw, delBody ?? undefined) : undefined,
+      });
     } catch {
       this.metrics.recordNetworkFailure(false);
     }
@@ -583,14 +650,17 @@ export class RiderAgentPool {
         headers: { Authorization: `Bearer ${rider.token}` },
         signal: AbortSignal.timeout(HTTP_REQUEST_TIMEOUT_MS),
       });
-      this.metrics.recordResponse(res.status);
-      if (res.status !== 200) {
-        await res.text();
+      const { json: rawBody, rawText } = await readResponseJsonOnce(res);
+      const body = rawBody as {
+        offers: Array<{ offer_id: string; order_id: string }>;
+      } | null;
+      this.metrics.recordResponse(res.status, {
+        operation: 'poll_offers',
+        errorCode: res.status >= 400 ? sanitizeAppErrorCode(rawText, body ?? undefined) : undefined,
+      });
+      if (res.status !== 200 || !body) {
         return;
       }
-      const body = (await res.json()) as {
-        offers: Array<{ offer_id: string; order_id: string }>;
-      };
       for (const off of body.offers) {
         if (!this.seenOffers.has(off.offer_id)) {
           this.seenOffers.add(off.offer_id);

@@ -234,8 +234,13 @@
 
 ## Phase 7D — PostgreSQL Pool Sizing Under Burst Load & Real-Time Simulator
 
-- **PostgreSQL Pool Sizing (`src/config/env.ts`, `src/infrastructure/database/prisma.ts`)**: Added validated `DATABASE_POOL_MAX` (`1–50`, default `10`) replacing hardcoded pool sizes. Simulator children initially ran at `DATABASE_POOL_MAX=20` and hit 4 `503 DATABASE_CONTENTION` responses during Scenario C's 200-rider post-saturation wake burst (`296/300`); raising simulator child pools to `DATABASE_POOL_MAX=25` (`3 * 25 + 2 = 77` max connections vs PostgreSQL 16 `max_connections = 100`, reserving `23` headroom) cleared Scenario C (`300/300` delivered, `0` 5xx).
+- **PostgreSQL Pool Sizing (`src/config/env.ts`, `src/infrastructure/database/prisma.ts`)**: Added validated `DATABASE_POOL_MAX` (`1–50`, default `10`) replacing hardcoded pool sizes. Simulator children initially ran at `DATABASE_POOL_MAX=20` and hit 6 unexpected HTTP `5xx` responses in Scenario C with 100 riders and 200 slots (`296/300`); raising simulator child pools to `DATABASE_POOL_MAX=25` (`3 * 25 + 2 = 77` max connections vs PostgreSQL 16 `max_connections = 100`, reserving `23` headroom) still experienced a recorded failure (`216/300` delivered, `92` unexpected HTTP `5xx`) before later runs passed (`300/300`, `0` `5xx`), so `DATABASE_POOL_MAX=25` alone is not claimed as a conclusive root-cause fix.
 - **Reason**: Preserves all business invariants, lock timeouts (`2000ms`), and `503` contention mapping while keeping default production pools conservative (`10`) and allowing environment-tuned scaling.
+
+## 2026-12-27 — Phase 17C Conditional Gate on Unassigned Rider ETA
+
+- **Decision**: Retained the existing Stage A unassigned ETA calculation (`calculateDynamicEta` in `src/modules/tracking/eta.service.ts`) rather than modifying `tracking.repository.ts` to query `DISPATCH_WAITING` / `PENDING` offer history on every SSE tracking batch.
+- **Reason**: Providing identical `NO_ELIGIBLE_RIDER` evidence to both SSE tracking and AI support would require invasive changes to `AuthoritativeTrackingOrder` and extra `order_events` lookups across `getOrdersForTrackingBatch`, violating the Phase 17C conditional gate.
 
 ## Phase 8 — SSE Real-Time Tracking, Shared Redis Pub/Sub & EWMA ETA
 

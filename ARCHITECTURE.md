@@ -26,8 +26,8 @@ flowchart LR
 
 - **API Service (`src/server.ts`, `src/app.ts`)**: Handles HTTP authentication/RBAC, order creation & idempotency, state transitions, signed payment webhook ingestion, rider GPS ingestion, rider offer discovery/acceptance, SSE tracking streams, and grounded AI support. Publishes `READY` dispatch jobs to BullMQ and emits tracking events via Redis Pub/Sub after transaction commit.
 - **Worker Service (`src/worker.ts`, `src/modules/dispatch/dispatch.lifecycle.ts`)**: Runs the BullMQ `tl-dispatch` worker (`DispatchWorkerRunner`) and the 1-second PostgreSQL-backed `DispatchReconciler`. Performs asynchronous rider selection, offer creation, and overdue offer expiration/reassignment.
-- **PostgreSQL 16 (`prisma/schema.prisma`, `prisma/migrations/`)**: Authoritative source of truth for users, restaurants, menus, orders, order items, order events, payment events, dispatch offers, rider capacity counters, and support logs. Enforces invariants via `CHECK` constraints, partial unique indexes, and PL/pgSQL triggers.
-- **Redis 7.4 (`noeviction`, AOF)**: Stores ephemeral high-frequency rider GPS coordinates (`GEORADIUS`/`GEOSEARCH` + hash metadata), BullMQ dispatch queues, SSE Pub/Sub channels, and atomic Lua rate-limit counters.
+- **PostgreSQL 16 (`prisma/schema.prisma`, `prisma/migrations/`)**: Authoritative source of truth for users, restaurants, menus, orders, order items, order events, payment events, dispatch offers, rider capacity counters, and support logs. Enforces invariants via `CHECK` constraints, nullable composite `UNIQUE(order_id, holds_slot)` constraints (relying on PostgreSQL `NULL` distinctness for expired offers), and PL/pgSQL triggers.
+- **Redis 7.4 (`noeviction`; local Docker uses AOF, recorded Railway deployment used RDB with AOF disabled)**: Stores ephemeral high-frequency rider GPS coordinates (`GEOSEARCH` + hash metadata), BullMQ dispatch queues, SSE Pub/Sub channels, and atomic Lua rate-limit counters.
 
 ---
 
@@ -60,7 +60,7 @@ sequenceDiagram
 
     W->>Redis: Dequeue dispatch job
     W->>PG: T1: Lock Order, expire overdue PENDING offers, check claim
-    W->>Redis: GEOSEARCH 5km + batch HGETALL freshness (<=60s)
+    W->>Redis: GEOSEARCH 5km + batch HGETALL freshness (age under 60s)
     W->>PG: T2/T3: Lock Order->Rider, INSERT dispatch_offers (30s TTL)
     Note over PG: Trigger tl_apply_offer_capacity() increments riders.reserved
 

@@ -23,6 +23,101 @@ export interface HttpMetricsSnapshot {
   locationPingSuccessRate: number;
   acceptanceHttpLatencyMs: LatencySummary;
   lateRejectionHttpLatencyMs: LatencySummary;
+  serverErrors: Record<string, number>;
+}
+
+export const RECOGNIZED_APP_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ALREADY_PAID',
+  'AMBIGUOUS_MENU_ITEM',
+  'AMOUNT_MISMATCH',
+  'ASSIGNMENT_REQUIRED',
+  'DATABASE_CONTENTION',
+  'DATABASE_UNAVAILABLE',
+  'DUPLICATE_PAYMENT_EVENT',
+  'FORBIDDEN',
+  'IDEMPOTENCY_CONFLICT',
+  'IDEMPOTENCY_KEY_REQUIRED',
+  'INTERNAL_SERVER_ERROR',
+  'INVALID_CREDENTIALS',
+  'INVALID_JSON',
+  'INVALID_OFFER_TRANSITION',
+  'INVALID_ORDER_TRANSITION',
+  'INVALID_SIGNATURE',
+  'INVALID_TOKEN',
+  'LOCATION_SERVICE_UNAVAILABLE',
+  'MENU_ITEM_NOT_FOUND',
+  'MENU_ITEM_UNAVAILABLE',
+  'NOT_FOUND',
+  'OFFER_EXPIRED',
+  'OFFER_NOT_ACTIVE',
+  'OFFER_NOT_FOUND',
+  'OFFER_NOT_YET_EXPIRED',
+  'ORDER_ALREADY_CLAIMED',
+  'ORDER_NOT_DISPATCHABLE',
+  'ORDER_NOT_FOUND',
+  'PAYLOAD_TOO_LARGE',
+  'PAYMENT_EVENT_CONFLICT',
+  'PAYMENT_REQUIRED',
+  'RATE_LIMIT_EXCEEDED',
+  'RESTAURANT_NOT_FOUND',
+  'RIDER_AT_CAPACITY',
+  'RIDER_NOT_FOUND',
+  'RIDER_SEARCH_SCAN_LIMIT_REACHED',
+  'TOKEN_EXPIRED',
+  'UNAUTHORIZED',
+  'UNSUPPORTED_CONTENT_ENCODING',
+  'UNSUPPORTED_EVENT_TYPE',
+  'UNSUPPORTED_FUNCTION_CALL',
+  'VALIDATION_ERROR',
+]);
+
+export function sanitizeAppErrorCode(
+  rawBody: string | null | undefined,
+  parsedJson?: unknown,
+): string {
+  let obj: unknown = parsedJson;
+  if (obj === undefined) {
+    if (typeof rawBody !== 'string') return 'UNPARSEABLE';
+    const trimmed = rawBody.trim();
+    if (!trimmed || trimmed.startsWith('<')) return 'UNPARSEABLE';
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return 'UNPARSEABLE';
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return 'UNPARSEABLE';
+  }
+  const errObj = (obj as { error?: unknown }).error;
+  if (!errObj || typeof errObj !== 'object' || Array.isArray(errObj)) {
+    return 'UNKNOWN';
+  }
+  const rawCode = (errObj as { code?: unknown }).code;
+  if (typeof rawCode !== 'string') {
+    return 'UNKNOWN';
+  }
+  const normalized = rawCode.trim().toUpperCase();
+  if (!normalized || !/^[A-Z0-9_]+$/.test(normalized)) {
+    return 'UNKNOWN';
+  }
+  return RECOGNIZED_APP_ERROR_CODES.has(normalized) ? normalized : 'UNKNOWN';
+}
+
+export async function readResponseJsonOnce(
+  res: Response,
+): Promise<{ json: unknown; rawText: string }> {
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.startsWith('<')) {
+    return { json: null, rawText };
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return { json: parsed, rawText };
+  } catch {
+    return { json: null, rawText };
+  }
 }
 
 function percentile(sorted: number[], p: number): number {
@@ -71,15 +166,18 @@ export class HttpMetricsCollector {
   private locationPingSuccesses = 0;
   private readonly acceptLatenciesMs: number[] = [];
   private readonly lateRejectionLatenciesMs: number[] = [];
+  private readonly serverErrors = new Map<string, number>();
   private readonly startedAtMs = performance.now();
 
   public recordResponse(
     status: number,
     options: {
-      isExpected4xx?: boolean;
-      isLocationPing?: boolean;
-      acceptLatencyMs?: number;
-      lateRejectionLatencyMs?: number;
+      operation?: string | undefined;
+      errorCode?: string | undefined;
+      isExpected4xx?: boolean | undefined;
+      isLocationPing?: boolean | undefined;
+      acceptLatencyMs?: number | undefined;
+      lateRejectionLatencyMs?: number | undefined;
     } = {},
   ): void {
     this.totalRequests += 1;
@@ -99,6 +197,10 @@ export class HttpMetricsCollector {
       }
     } else if (status >= 500) {
       this.unexpected5xx += 1;
+      const op = (options.operation ?? 'unknown_op').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const code = options.errorCode ?? 'UNKNOWN';
+      const key = `${op}:${String(status)}:${code}`;
+      this.serverErrors.set(key, (this.serverErrors.get(key) ?? 0) + 1);
     }
     if (options.acceptLatencyMs !== undefined) {
       this.acceptLatenciesMs.push(options.acceptLatencyMs);
@@ -140,6 +242,7 @@ export class HttpMetricsCollector {
           : Number((this.locationPingSuccesses / this.locationPingAttempts).toFixed(4)),
       acceptanceHttpLatencyMs: summary,
       lateRejectionHttpLatencyMs: lateSummary,
+      serverErrors: Object.fromEntries(this.serverErrors.entries()),
     };
   }
 }
@@ -168,6 +271,7 @@ export interface DatabaseLifecycleMetrics {
   measurementErrors: number;
   firstOfferLatencyMs: LatencySummary;
   offerAcceptanceLatencyMs: LatencySummary;
+  readyToAcceptedLatencyMs: LatencySummary;
   reassignmentLatencyMs: LatencySummary;
   endToEndDeliveryTimeMs: LatencySummary;
 }
@@ -235,6 +339,12 @@ export async function collectDatabaseMetrics(dbClient: Client): Promise<Database
     FROM dispatch_offers
     WHERE accepted_at IS NOT NULL
   `);
+  const readyToAcceptedRows = await dbClient.query<{ ms: number }>(`
+    SELECT (EXTRACT(EPOCH FROM (d.accepted_at - o.ready_at)) * 1000)::double precision AS ms
+    FROM dispatch_offers d
+    JOIN orders o ON o.id = d.order_id
+    WHERE d.accepted_at IS NOT NULL AND o.ready_at IS NOT NULL
+  `);
   const reassignRows = await dbClient.query<{ ms: number }>(`
     SELECT (EXTRACT(EPOCH FROM (d2.offered_at - d1.ended_at)) * 1000)::double precision AS ms
     FROM dispatch_offers d1
@@ -251,6 +361,7 @@ export async function collectDatabaseMetrics(dbClient: Client): Promise<Database
 
   const fo = summarizeLatencies(firstOfferRows.rows.map((r) => r.ms));
   const acc = summarizeLatencies(acceptRows.rows.map((r) => r.ms));
+  const rta = summarizeLatencies(readyToAcceptedRows.rows.map((r) => r.ms));
   const rea = summarizeLatencies(reassignRows.rows.map((r) => r.ms));
   const e2e = summarizeLatencies(e2eRows.rows.map((r) => r.ms));
 
@@ -276,9 +387,14 @@ export async function collectDatabaseMetrics(dbClient: Client): Promise<Database
     counterMismatches: Number(c.reserved_mismatches) + Number(c.active_load_mismatches),
     doubleAssignments: Number(c.double_assignments),
     measurementErrors:
-      fo.measurementErrors + acc.measurementErrors + rea.measurementErrors + e2e.measurementErrors,
+      fo.measurementErrors +
+      acc.measurementErrors +
+      rta.measurementErrors +
+      rea.measurementErrors +
+      e2e.measurementErrors,
     firstOfferLatencyMs: fo.summary,
     offerAcceptanceLatencyMs: acc.summary,
+    readyToAcceptedLatencyMs: rta.summary,
     reassignmentLatencyMs: rea.summary,
     endToEndDeliveryTimeMs: e2e.summary,
   };

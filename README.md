@@ -28,7 +28,7 @@ Food delivery backends fail under concurrency when multiple workers or riders ra
 - **Runtime & Language:** Node.js `22.14.0` (NodeNext ESM, native `process.loadEnvFile()`), TypeScript `5.9.3` (strict mode)
 - **HTTP & Docs:** Express.js `5.3.0`, Helmet, OpenAPI `3.0.3` (`/docs`, `/openapi.json`), Zod `4.6.7`
 - **Database:** PostgreSQL `16` (`postgres:16-alpine`), Prisma `7.10.1` + `@prisma/adapter-pg` + `pg`
-- **Cache, GEO, Queue & Pub/Sub:** Redis `7.4` (`redis:7.4-alpine`, AOF + `noeviction`), `ioredis` `6.2.0`, BullMQ `6.9.0`
+- **Cache, GEO, Queue & Pub/Sub:** Redis `7.4` (`redis:7.4-alpine`, local Docker uses AOF + `noeviction`), `ioredis` `6.2.0`, BullMQ `6.9.0`
 - **AI Support:** `@google/genai` `3.12.0` (`gemini-3.1-flash-lite`)
 - **Auth & Crypto:** HS256 JWT (`jose`), `scrypt` password hashing, HMAC-SHA256 `timingSafeEqual` webhook verification
 - **Observability & Testing:** Pino `10.4.0` (structured JSON + PII/secret redaction), Vitest `5.1.2`, Supertest `7.3.2`, ESLint `10`, Prettier
@@ -178,7 +178,7 @@ Or by evaluation menu item name:
 
 ### Payment Webhook Signing (`POST /api/payments/webhook`)
 
-- Uses `express.raw({ type: 'application/json', limit: '64kb' })` registered before `express.json()`.
+- Uses `express.raw({ type: () => true, limit: '64kb', inflate: false })` registered on `/api/payments/webhook` before `express.json()`.
 - Header format: `X-Signature: t=<unix_seconds>,v1=<hex_hmac_sha256>`
 - Signed payload: `${timestamp}.${rawBody}` using `PAYMENT_WEBHOOK_SECRET` (official mock test secret on evaluation deployment: `whsec_aiopen_r2_test`).
 - Helper command: `npm run payment:simulate -- --order-id <uuid> --amount <number>`
@@ -257,7 +257,7 @@ See [docs/performance-evidence.md](docs/performance-evidence.md) for full metric
 
 - **No Automatic Reassignment After Acceptance:** Once a rider accepts an offer (`ACCEPTED`), there is no automatic unassignment if that rider subsequently goes offline; `support-delay.service.ts` classifies stale GPS as `RIDER_GPS_STALE`.
 - **Auth DB Check on GPS Pings:** `authenticate` verifies the user on each `POST /api/riders/:id/location` call (adding a lightweight PostgreSQL read per ping).
-- **GPS Arrival-Order Handling:** Redis Lua compares `TIME` server-side for `last_seen_ms`; out-of-order HTTP requests arriving out of sequence overwrite coordinates with the latest server-received ping, while SSE applies monotonic timestamp guards.
+- **GPS Arrival-Order Handling:** `UPDATE_LOCATION_LUA` reads Redis `TIME` server-side for `last_seen_ms` and unconditionally overwrites coordinates in server processing order (no client timestamp ordering check); SSE streams separately apply monotonic `lastRiderLocationMs` guards.
 - **Individual Order ETA:** ETA is computed per order using Haversine (`ETA_ROAD_FACTOR = 1.3`) + EWMA speed rather than multi-stop route optimization.
 - **Capacity Two vs. Route Batching:** Riders support `capacity: 2` concurrent orders, but genuine route-aware order batching and surge-aware assignment are not implemented.
 - **Mock Payments & Synthetic Sandbox:** Production testing used synthetic evaluation actors (`POST /api/eval/actors`), synthetic moving rider coordinates, and mock webhooks (`whsec_aiopen_r2_test`), not real payment gateways or real customers.

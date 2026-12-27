@@ -5,7 +5,12 @@ import {
   type ScenarioEvaluationInput,
 } from '../../scripts/simulator/sim-evaluator.js';
 import type { HistoricalInvariantReport } from '../../scripts/simulator/sim-invariants.js';
-import { summarizeLatencies } from '../../scripts/simulator/sim-metrics.js';
+import {
+  HttpMetricsCollector,
+  readResponseJsonOnce,
+  sanitizeAppErrorCode,
+  summarizeLatencies,
+} from '../../scripts/simulator/sim-metrics.js';
 
 function makePassingInput(
   overrides: Partial<ScenarioEvaluationInput> = {},
@@ -67,6 +72,7 @@ function makePassingInput(
         p99Ms: 0,
         maxMs: 0,
       },
+      serverErrors: {},
     },
     db: {
       ordersCreated: 10,
@@ -105,6 +111,14 @@ function makePassingInput(
         p95Ms: 80,
         p99Ms: 90,
         maxMs: 90,
+      },
+      readyToAcceptedLatencyMs: {
+        sampleCount: 10,
+        meanMs: 150,
+        p50Ms: 135,
+        p95Ms: 230,
+        p99Ms: 250,
+        maxMs: 250,
       },
       reassignmentLatencyMs: {
         sampleCount: 0,
@@ -290,5 +304,91 @@ describe('Phase 7D.1 simulator config, metrics, and evaluator', () => {
     });
     expect(badLatency.ok).toBe(false);
     expect(badLatency.failures).toContain('noMeasurementErrors');
+  });
+
+  describe('Task 1: safe simulator HTTP error diagnostics', () => {
+    it('extracts recognized application error codes and rejects unknown/HTML/empty/malformed/secret bodies', async () => {
+      expect(
+        sanitizeAppErrorCode(
+          JSON.stringify({ error: { code: 'DATABASE_CONTENTION', message: 'secret=xyz' } }),
+        ),
+      ).toBe('DATABASE_CONTENTION');
+      expect(sanitizeAppErrorCode('')).toBe('UNPARSEABLE');
+      expect(sanitizeAppErrorCode('   ')).toBe('UNPARSEABLE');
+      expect(sanitizeAppErrorCode('<html><body>502 Bad Gateway</body></html>')).toBe('UNPARSEABLE');
+      expect(sanitizeAppErrorCode('{bad json')).toBe('UNPARSEABLE');
+      expect(sanitizeAppErrorCode(JSON.stringify({ error: { code: 'INVALID CODE!' } }))).toBe(
+        'UNKNOWN',
+      );
+      expect(sanitizeAppErrorCode(JSON.stringify({ error: { code: 'SOME_UNLISTED_CODE' } }))).toBe(
+        'UNKNOWN',
+      );
+      expect(
+        sanitizeAppErrorCode(
+          JSON.stringify({
+            error: {
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'postgres://user:pass@host/db Bearer eyJhbGciOi.eyJzdWIi.sig',
+            },
+          }),
+        ),
+      ).toBe('INTERNAL_SERVER_ERROR');
+
+      // readResponseJsonOnce reads response body strictly once
+      const res = new Response(
+        JSON.stringify({
+          error: { code: 'DATABASE_CONTENTION', message: 'Bearer secret.jwt.tok' },
+        }),
+        { status: 503 },
+      );
+      const { json, rawText } = await readResponseJsonOnce(res);
+      expect(res.bodyUsed).toBe(true);
+      expect(sanitizeAppErrorCode(rawText, json ?? undefined)).toBe('DATABASE_CONTENTION');
+    });
+
+    it('keeps unexpected 4xx responses out of serverErrors', () => {
+      const collector = new HttpMetricsCollector();
+      collector.recordResponse(404, { operation: 'load_menu', errorCode: 'NOT_FOUND' });
+      expect(collector.snapshot()).toMatchObject({
+        totalRequests: 1,
+        unexpected4xx: 1,
+        unexpected5xx: 0,
+        serverErrors: {},
+      });
+    });
+
+    it('aggregates serverErrors without double-counting totalRequests or unexpected5xx and ignores 2xx', () => {
+      const collector = new HttpMetricsCollector();
+      collector.recordResponse(201, { operation: 'create_order' });
+      collector.recordResponse(200, { operation: 'payment_webhook' });
+      collector.recordResponse(409, {
+        operation: 'payment_webhook',
+        errorCode: 'DUPLICATE_PAYMENT_EVENT',
+        isExpected4xx: true,
+      });
+      collector.recordResponse(503, {
+        operation: 'create_order',
+        errorCode: 'DATABASE_CONTENTION',
+      });
+      collector.recordResponse(503, {
+        operation: 'create_order',
+        errorCode: 'DATABASE_CONTENTION',
+      });
+      collector.recordResponse(500, {
+        operation: 'payment_webhook',
+        errorCode: 'INTERNAL_SERVER_ERROR',
+      });
+
+      const snap = collector.snapshot();
+      expect(snap.totalRequests).toBe(6);
+      expect(snap.successful2xx).toBe(2);
+      expect(snap.expected4xx).toBe(1);
+      expect(snap.unexpected4xx).toBe(0);
+      expect(snap.unexpected5xx).toBe(3);
+      expect(snap.serverErrors).toEqual({
+        'create_order:503:DATABASE_CONTENTION': 2,
+        'payment_webhook:500:INTERNAL_SERVER_ERROR': 1,
+      });
+    });
   });
 });

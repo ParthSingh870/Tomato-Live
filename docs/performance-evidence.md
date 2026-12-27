@@ -81,11 +81,14 @@ All metrics below are taken directly from recorded local and production verifica
 
 ---
 
-## 5. Phase 15B.3–15C Local Simulator & Hardening Evidence (Not Yet Deployed)
+## 5. Phase 15B.3–15E Local Simulator & Production Release (`cee6351`)
 
+- **Production Release (`cee63511012cec448c9df8272fdeb7add5c6ce24`):** Deployed to Railway (`GET /health`, `GET /ready`, `GET /docs/` verified; separate production smoke passed; earlier 300-order production benchmark above remains attributed to `7b65733`).
 - **Scenario A (`200` orders, `100` moving riders, `seed=20261224`):**
   - _Initial run:_ **FAIL** (`197` created, `196` delivered, `3` `create_order` HTTP `503` responses, `5` total unexpected HTTP `5xx`, `1` order remaining in drain at `224.97s` timeout, `0` double assignments, `0` capacity violations). Exact original cause remains unproven.
   - _4 subsequent sequential runs:_ **PASS** (`200/200` delivered in `32.56s`, `40.14s`, `39.58s`, `40.38s`; `0` HTTP `5xx`; `firstOfferLatencyMs` p50 `220–294 ms`, p95 `450–834 ms`; `offerAcceptanceLatencyMs` mean `2,695–3,353 ms`).
 - **Scenario B (`300` orders, `100` moving riders):** **PASS** (`300/300` delivered in `130.53s`, `0` HTTP `5xx`, `0` double assignments, `0` capacity violations; `READY -> first offer` p50 `51 ms`, p95 `121 ms`, p99 `178 ms`; `offered -> accepted` mean `2,303.90 ms`, p95 `3,472 ms`).
-- **Scenario C (`300` orders, `100` riders `capacity: 2`, `holdDelivery`):** **PASS** (`300/300` delivered in `60.05s`, `0` HTTP `5xx`, `0` double assignments, `0` capacity violations). Intentional capacity saturation (`observedActiveLoad: 200/200`, `waitingReadyOrders: 100`) produced `READY -> first offer` p95 `24,311 ms` / p99 `27,738 ms`, while `offered -> accepted` remained `mean: 2,688.26 ms` / `p95: 4,027 ms`.
-- **Metric Distinction:** `sim-metrics.ts` measures `READY -> first offer` (`MIN(offered_at) - ready_at`) and `offered -> accepted` (`accepted_at - offered_at`) separately; `accepted_at - ready_at` is not separately aggregated by `sim-metrics.ts`.
+- **Scenario C (`300` orders, `100` riders `capacity: 2`, `holdDelivery`):**
+  - _Earlier failed pool-25 run:_ **FAIL** (`216/300` delivered, `92` unexpected HTTP `5xx` responses; therefore `DATABASE_POOL_MAX=25` is not claimed as a conclusive root-cause fix).
+  - _Subsequent passing run:_ **PASS** (`300/300` delivered in `60.05s`, `0` HTTP `5xx`, `0` double assignments, `0` capacity violations). Intentional capacity saturation (`observedActiveLoad: 200/200`, `waitingReadyOrders: 100`) produced `READY -> first offer` p95 `24,311 ms` / p99 `27,738 ms`, while `offered -> accepted` remained `mean: 2,688.26 ms` / `p95: 4,027 ms`.
+- **Metric Distinction:** `sim-metrics.ts` now measures `READY -> first offer` (`MIN(offered_at) - ready_at`), `offered -> accepted` (`accepted_at - offered_at`), and `READY -> accepted` (`accepted_at - ready_at`) separately, along with sanitized `serverErrors` aggregation.

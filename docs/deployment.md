@@ -30,7 +30,7 @@ Deploy **four** services in one Railway project using the same GitHub repository
    - No public domain and **no** HTTP healthcheck (worker does not expose an HTTP server)
    - Runs BullMQ `tl-dispatch` worker (`DISPATCH_WORKER_CONCURRENCY`) and 1s PostgreSQL `DispatchReconciler`
 3. **PostgreSQL 16** (Railway managed PostgreSQL with persistent volume)
-4. **Redis 7.4** (Railway managed Redis with persistent AOF storage and `maxmemory-policy noeviction`)
+4. **Redis 7.4** (Railway managed Redis with verified persistence settings and `maxmemory-policy noeviction`)
 
 > Do **not** use a shared `railway.json` that forces the same start command or HTTP healthcheck path onto both API and Worker services; configure each service independently in the Railway dashboard.
 
@@ -60,7 +60,7 @@ Deploy **four** services in one Railway project using the same GitHub repository
 
 - **PostgreSQL**: Each process opens a `pg.Pool` capped at `DATABASE_POOL_MAX` (default `10`, recommended `5` per service = `10` combined API + Worker, plus `1`–`2` transient connections during pre-deploy migrations).
 - **Redis**: API + Worker combined maintain ~`7` persistent Redis clients (general cache/rate-limit, rider GEO/location, BullMQ producer, BullMQ blocking worker, SSE Pub/Sub subscriber).
-- **Redis Eviction Policy**: Provision Redis with **`maxmemory-policy noeviction`** and AOF persistence (`appendonly yes`). Evicting keys under memory pressure can corrupt BullMQ job locks or drop active rider GEO/location state.
+- **Redis Eviction Policy**: Provision Redis with **`maxmemory-policy noeviction`**. Local Docker Compose enables AOF persistence (`--appendonly yes`); the recorded Railway deployment used `noeviction` and RDB snapshots with AOF disabled. Evicting keys under memory pressure can corrupt BullMQ job locks or drop active rider GEO/location state.
 
 ## 6. SSE Reconnect, Graceful Shutdown & Rollback
 

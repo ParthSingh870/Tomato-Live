@@ -42,6 +42,8 @@ import {
 import {
   collectDatabaseMetrics,
   HttpMetricsCollector,
+  readResponseJsonOnce,
+  sanitizeAppErrorCode,
   type DatabaseLifecycleMetrics,
   type HttpMetricsSnapshot,
 } from './sim-metrics.js';
@@ -1094,10 +1096,17 @@ async function runExpirationAndOfflineScenario(
         headers: { Authorization: `Bearer ${offlineRider.token}` },
         signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
-      metrics.recordResponse(offersRes.status);
-      const offersJson = (await offersRes.json().catch(() => null)) as {
+      const { json: rawOffersJson, rawText: offersRaw } = await readResponseJsonOnce(offersRes);
+      const offersJson = rawOffersJson as {
         offers?: unknown[];
       } | null;
+      metrics.recordResponse(offersRes.status, {
+        operation: 'poll_offers',
+        errorCode:
+          offersRes.status >= 400
+            ? sanitizeAppErrorCode(offersRaw, offersJson ?? undefined)
+            : undefined,
+      });
       const getOffersValid = offersRes.status === 200 && Array.isArray(offersJson?.offers);
 
       // Step 11-12: Resume location pings and verify reactivation
@@ -1585,9 +1594,17 @@ async function runHttpConcurrencyScenario(
             body: orderPayload,
             signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
           });
-          metrics.recordResponse(r.status);
-          const body = (await r.json()) as { id?: string; total?: number };
-          return { status: r.status, id: body.id ?? '', total: body.total ?? 0 };
+          const { json: rawBody, rawText } = await readResponseJsonOnce(r);
+          const body = rawBody as {
+            id?: string;
+            total?: number;
+          } | null;
+          metrics.recordResponse(r.status, {
+            operation: 'create_order',
+            errorCode:
+              r.status >= 400 ? sanitizeAppErrorCode(rawText, body ?? undefined) : undefined,
+          });
+          return { status: r.status, id: body?.id ?? '', total: body?.total ?? 0 };
         }),
       );
       const uniqueIds = new Set(orderResponses.map((r) => r.id).filter(Boolean));
@@ -1620,12 +1637,18 @@ async function runHttpConcurrencyScenario(
             body: webhookRaw,
             signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
           });
-          const body = (await r.json().catch(() => null)) as {
+          const { json: rawBody, rawText } = await readResponseJsonOnce(r);
+          const body = rawBody as {
             error?: { code?: string };
           } | null;
           const isExpectedDupe =
             r.status === 409 && body?.error?.code === 'DUPLICATE_PAYMENT_EVENT';
-          metrics.recordResponse(r.status, { isExpected4xx: isExpectedDupe });
+          metrics.recordResponse(r.status, {
+            operation: 'payment_webhook',
+            errorCode:
+              r.status >= 400 ? sanitizeAppErrorCode(rawText, body ?? undefined) : undefined,
+            isExpected4xx: isExpectedDupe,
+          });
           return r.status;
         }),
       );
@@ -1648,8 +1671,12 @@ async function runHttpConcurrencyScenario(
           body: JSON.stringify({ status: nextStatus }),
           signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
         });
-        metrics.recordResponse(sRes.status);
-        await sRes.text();
+        const { json: sJson, rawText: sRaw } = await readResponseJsonOnce(sRes);
+        metrics.recordResponse(sRes.status, {
+          operation: nextStatus === 'ACCEPTED' ? 'accept_order' : 'ready_order',
+          errorCode:
+            sRes.status >= 400 ? sanitizeAppErrorCode(sRaw, sJson ?? undefined) : undefined,
+        });
       }
 
       await waitForCondition(async () => {
@@ -1678,12 +1705,17 @@ async function runHttpConcurrencyScenario(
                 signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
               },
             );
-            metrics.recordResponse(r.status);
-            const body = (await r.json().catch(() => null)) as {
+            const { json: rawBody, rawText } = await readResponseJsonOnce(r);
+            const body = rawBody as {
               offer_id?: string;
               order_id?: string;
               accepted_at?: string;
             } | null;
+            metrics.recordResponse(r.status, {
+              operation: 'accept_offer',
+              errorCode:
+                r.status >= 400 ? sanitizeAppErrorCode(rawText, body ?? undefined) : undefined,
+            });
             return {
               status: r.status,
               offerId: body?.offer_id ?? '',
@@ -1728,8 +1760,11 @@ async function runHttpConcurrencyScenario(
             body: JSON.stringify({ status: nextStatus }),
             signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
           });
-          metrics.recordResponse(r.status);
-          await r.text();
+          const { json: dJson, rawText: dRaw } = await readResponseJsonOnce(r);
+          metrics.recordResponse(r.status, {
+            operation: nextStatus === 'PICKED_UP' ? 'pickup_order' : 'deliver_order',
+            errorCode: r.status >= 400 ? sanitizeAppErrorCode(dRaw, dJson ?? undefined) : undefined,
+          });
         }
       }
     } finally {
